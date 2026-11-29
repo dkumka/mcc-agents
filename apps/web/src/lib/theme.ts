@@ -18,6 +18,9 @@ export function setTheme(t: Theme) {
   const root = document.documentElement;
   root.classList.toggle('dark', t === 'dark');
   root.style.colorScheme = t;
+  // status bar color right away; manifest colors (launch screen, Android bottom bar) on Chrome's next update check
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#0a0a0a' : '#ffffff');
+  document.querySelector('link[rel="manifest"]')?.setAttribute('href', t === 'dark' ? '/manifest.webmanifest?theme=dark' : '/manifest.webmanifest');
   const host = window.location.hostname;
   const domain = host.endsWith('.mcc.klemid.ru') || host === 'mcc.klemid.ru' ? '; domain=.mcc.klemid.ru' : '';
   const secure = window.location.protocol === 'https:' ? '; secure' : '';

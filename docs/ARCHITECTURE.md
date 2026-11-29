@@ -474,6 +474,9 @@ HTTP `/api`: `POST upload` (вложения), `raw?path` (отдача файл
   safe area, состоянием клавиатуры и `--app-h` (`components/debug-overlay.tsx`).
 - Иконки: `app/icon.tsx`, `app/apple-icon.tsx` (квадрат без скругления — iOS скругляет сам), `app/app-icon/[variant]` —
   192, 512 и `maskable` (с безопасной зоной) для manifest; рисунок — `lib/app-icon.tsx`. Иконки и manifest открыты без входа (nginx).
+- Цвета manifest (`background_color`, `theme_color`) следуют теме: Android рисует ими стартовый экран и нижнюю
+  системную полосу установленного приложения, страница их менять не может. Ссылка `/manifest.webmanifest?theme=dark`
+  ставится по cookie темы (nginx режет cookie у публичного manifest), маршрут — `app/manifest.webmanifest/route.ts`.
 - Иконки из манифеста для Android имеют светлый фон, близкий к цвету стартового экрана. Параметр версии в URL иконок помогает Chrome обновить сохранённые изображения. Первую анимацию запуска рисует Android.
 - **Размытие верха (iOS 26/27, только на реальном устройстве):** система размывает верхний край веб-приложения на экране
   «Домой» (Liquid Glass scroll edge effect, зона ~строка статуса + 36 pt). Выключателя у веба нет; обходы стоят ~36 pt экрана

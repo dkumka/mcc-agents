@@ -42,6 +42,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="ru" className={dark ? 'dark' : undefined} style={style} suppressHydrationWarning>
       <head>
         <meta name="theme-color" content={dark ? '#0a0a0a' : '#ffffff'} />
+        {/* manifest colors = theme: Android paints the launch screen and the bottom system bar with them */}
+        <link rel="manifest" href={dark ? '/manifest.webmanifest?theme=dark' : '/manifest.webmanifest'} />
       </head>
       <body className="antialiased">
         <TooltipProvider delayDuration={400}>
