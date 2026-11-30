@@ -35,6 +35,9 @@ sudo bash ~/dev/mcc/mcc-agents/scripts/deploy-server.sh          # веб и, е
 sudo bash ~/dev/mcc/mcc-agents/scripts/deploy-server.sh --web    # только веб, демон не трогать
 ```
 
+Перед первой выкаткой установить защиту ресурсов: `sudo python3 ~/dev/mcc/mcc-server/deploy/resources/install.py`.
+Она добавляет `mcc-build`: проверка типов и сборка веба идут в отдельной службе с RAM ≤ 4 ГБ, до 4 CPU, одной сборкой за раз и очисткой дочерних процессов.
+
 Скрипт проверяет типы и тесты, собирает веб отдельно от работающего, проверяет `busy`, сохраняет runtime, `.next` и
 `state.json` в `/var/backups/mcc-agents-deploy.*`, заменяет и ждёт готовности; при ошибке сам возвращает прежнюю версию.
 Новые зависимости он не ставит — тогда нужна отдельная выкатка с `npm ci`.
