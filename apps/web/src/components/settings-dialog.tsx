@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api } from '@/lib/api';
 import { fmtSize } from '@/lib/files';
+import { haptic, hapticsEnabled, isNativeApp, setHapticsEnabled } from '@/lib/native';
 import { store, useStore } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
 
@@ -66,6 +67,14 @@ function Check({ checked, onChange, title, hint }: { checked: boolean; onChange:
 export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const prefs = useStore((s) => s.prefs);
   const [theme, setTheme] = useTheme();
+  // Android app only (window.MCCNative). Shown inside the dialog, which the server never renders open.
+  const [native] = useState(() => typeof window !== 'undefined' && isNativeApp());
+  const [haptics, setHaptics] = useState(() => typeof window !== 'undefined' && hapticsEnabled());
+  const toggleHaptics = (on: boolean) => {
+    setHapticsEnabled(on);
+    setHaptics(on);
+    if (on) haptic('tap');
+  };
   const [tab, setTab] = useState<Tab>('voice');
   const delay = prefs?.telegramDelaySec ?? 60;
   const [uploads, setUploads] = useState<{ dir: string; files: number; bytes: number } | null>(null);
@@ -259,6 +268,23 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
                 </Button>
               </div>
             </section>
+
+            {native && (
+              <section className="space-y-2">
+                <h3 className="text-sm font-medium">Вибрация</h3>
+                <p className="text-xs text-muted-foreground">
+                  Приложение для Android: лёгкая вибрация, пока появляется ответ, и отклик, когда агент закончил или ждёт ответа.
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button variant={haptics ? 'default' : 'outline'} className="h-11" onClick={() => toggleHaptics(true)}>
+                    Включена
+                  </Button>
+                  <Button variant={!haptics ? 'default' : 'outline'} className="h-11" onClick={() => toggleHaptics(false)}>
+                    Выключена
+                  </Button>
+                </div>
+              </section>
+            )}
 
             <section className="space-y-2">
               <h3 className="text-sm font-medium">Диагностика</h3>

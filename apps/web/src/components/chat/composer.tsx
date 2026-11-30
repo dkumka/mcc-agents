@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadio
 import { api, uploadFile } from '@/lib/api';
 import { dictationSupported, MAX_DICTATION_SEC, retryVoice, useDictation, type VoiceRef } from '@/lib/dictation';
 import { matchModel } from '@/lib/format';
+import { takeDictateRequest } from '@/lib/native';
 import { useStore } from '@/lib/store';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { cn } from '@/lib/utils';
@@ -430,6 +431,17 @@ export function Composer({
     return () => window.removeEventListener('mcc:insert-text', on);
   }, []);
   const dictating = dictation.state !== 'idle';
+  // the Android app asked to dictate (Key Mapper, shortcut, assistant button): now, or when this composer appears
+  const dictationRef = useRef(dictation);
+  useEffect(() => { dictationRef.current = dictation; });
+  useEffect(() => {
+    const go = () => {
+      if (dictationRef.current.state === 'idle' && dictationSupported() && takeDictateRequest()) dictationRef.current.start();
+    };
+    go();
+    window.addEventListener('mcc:dictate', go);
+    return () => window.removeEventListener('mcc:dictate', go);
+  }, []);
 
   const upload = (f: File, forImage = false) => {
     const id = Math.random().toString(36).slice(2);

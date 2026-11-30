@@ -1,6 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
+import { nativeTheme } from '@/lib/native';
 
 /**
  * Two themes only (light by default, dark on demand). The choice lives in the `theme` cookie,
@@ -25,6 +26,7 @@ export function setTheme(t: Theme) {
   const domain = host.endsWith('.mcc.klemid.ru') || host === 'mcc.klemid.ru' ? '; domain=.mcc.klemid.ru' : '';
   const secure = window.location.protocol === 'https:' ? '; secure' : '';
   document.cookie = `theme=${t}; path=/; max-age=31536000; samesite=lax${domain}${secure}`;
+  nativeTheme(t); // Android app: status bar, navigation bar, launch screen
   for (const l of listeners) l();
 }
 

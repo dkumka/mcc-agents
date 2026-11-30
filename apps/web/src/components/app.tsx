@@ -15,6 +15,7 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { useAppViewport } from '@/hooks/use-app-viewport';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { initNative } from '@/lib/native';
 import { modeOf, store, useStore } from '@/lib/store';
 import { ui, useUi } from '@/lib/ui';
 
@@ -48,6 +49,7 @@ export function App() {
   const mode = useStore(modeOf);
   useEffect(() => {
     store.start();
+    initNative((path) => store.openUrl(path));
     store.errorHandler = (m) => toast.error(m);
     const wake = () => document.visibilityState === 'visible' && store.wake();
     document.addEventListener('visibilitychange', wake);

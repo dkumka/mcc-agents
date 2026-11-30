@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { checkAuth } from '@/lib/auth';
+import { haptic, hapticTick } from '@/lib/native';
 import type {
   AgentKind,
   AgentLimits,
@@ -116,6 +117,15 @@ class Store {
     this.applyRoute(r, true);
   }
 
+  /** Open a panel address (`/?chat=…`, `/?new=1&…`) — commands from the Android app. */
+  openUrl(path: string) {
+    const u = new URL(path, window.location.origin);
+    if (u.origin !== window.location.origin) return;
+    const url = u.pathname + u.search;
+    if (window.location.pathname + window.location.search !== url) window.history.pushState(null, '', url);
+    this.applyRoute(routeFromUrl(), true);
+  }
+
   private applyRoute(r: Route, _push: boolean) {
     const prev = this.state.route;
     if (prev.kind === 'chat' && (r.kind !== 'chat' || r.chatId !== prev.chatId)) this.unsubscribeChat(prev.chatId);
@@ -224,6 +234,11 @@ class Store {
         return;
       }
       case 'chat': {
+        const was = this.state.chats[m.chat.id]?.status;
+        if (m.chat.id === this.visibleChat && was && was !== m.chat.status) {
+          if (m.chat.status === 'waiting' || m.chat.status === 'error') haptic('warning');
+          else if (m.chat.status === 'idle' && (was === 'running' || was === 'starting')) haptic('success');
+        }
         this.set({ chats: { ...this.state.chats, [m.chat.id]: m.chat } });
         const st = this.state.states[m.chat.id];
         if (st) this.setChatState(m.chat.id, { ...st, summary: m.chat });
@@ -261,6 +276,11 @@ class Store {
         let per = this.pendingDeltas.get(m.chatId);
         if (!per) this.pendingDeltas.set(m.chatId, (per = new Map()));
         per.set(m.itemId, (per.get(m.itemId) ?? '') + m.text);
+        if (m.chatId === this.visibleChat) {
+          // only the answer text, not streaming command output
+          const i = this.idx[m.chatId]?.get(m.itemId);
+          if (i !== undefined && this.state.states[m.chatId]?.items[i]?.kind === 'assistant') hapticTick();
+        }
         if (!this.raf) this.raf = requestAnimationFrame(() => this.flushDeltas());
         return;
       }
