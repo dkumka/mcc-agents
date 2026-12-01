@@ -1,10 +1,10 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { ArchiveIcon, ArrowRightLeftIcon, CheckIcon, ChevronRightIcon, CodeXmlIcon, FolderPlusIcon, GitBranchIcon, MessageCircleIcon, MoonIcon, PinIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, SunIcon, WifiOffIcon } from 'lucide-react';
+import { ArchiveIcon, ArrowRightLeftIcon, CheckIcon, ChevronRightIcon, CodeXmlIcon, FolderPlusIcon, GitBranchIcon, MessageCircleIcon, MoonIcon, PinIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, SunIcon, WifiOffIcon, XIcon } from 'lucide-react';
 import { AGENTS, type ChatMode, type ChatSummary } from '@mcc-agents/protocol';
 import { ChatActions, ProjectActions } from '@/components/chat-actions';
-import { AgentMark, StatusDot } from '@/components/agent-badge';
+import { AGENT_NAME, AgentMark, StatusDot } from '@/components/agent-badge';
 import { LimitsInline } from '@/components/chat/status-bar';
 import { NewProjectDialog } from '@/components/new-project-dialog';
 import { ResizeHandle } from '@/components/resize-handle';
@@ -23,10 +23,61 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar';
+import { useLongPress } from '@/hooks/use-long-press';
 import { projectLabel, shortPath, timeAgo } from '@/lib/format';
+import { haptic } from '@/lib/native';
 import { modeOf, store, useStore } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
+
+const STATUS_LABEL: Partial<Record<ChatSummary['status'], string>> = { running: 'работает', starting: 'работает', waiting: 'ждёт ответа', error: 'ошибка' };
+
+/** Phone: the line under the title — project, agent, time, then status and marks (new marks go here, not next to the title). */
+function ChatMeta({ c, project, pin }: { c: ChatSummary; project?: string; pin?: boolean }) {
+  const parts: React.ReactNode[] = [];
+  if (project) parts.push(<span key="project" className="min-w-0 truncate">{project}</span>);
+  parts.push(<span key="agent">{AGENT_NAME[c.agent]}</span>);
+  parts.push(<span key="time" className="tabular">{timeAgo(c.updatedAt)}</span>);
+  const status = STATUS_LABEL[c.status] ?? (c.unread ? 'новое' : null);
+  if (status)
+    parts.push(
+      <span key="status" className="inline-flex items-center gap-1">
+        <StatusDot status={c.status} unread={c.unread} />
+        {status}
+      </span>,
+    );
+  if (c.taskStage)
+    parts.push(
+      <span key="stage" className="inline-flex items-center gap-1 text-emerald-600">
+        {c.taskStage === 'done' ? <CheckIcon className="size-3!" /> : <span className="size-1.5 rounded-full bg-current" />}
+        {c.taskStage === 'done' ? 'готово' : 'в работе'}
+      </span>,
+    );
+  if (c.forkOf)
+    parts.push(
+      <span key="fork" className="inline-flex items-center gap-1">
+        <GitBranchIcon className="size-3!" />
+        ветка
+      </span>,
+    );
+  if (c.handoffFrom)
+    parts.push(
+      <span key="handoff" className="inline-flex items-center gap-1">
+        <ArrowRightLeftIcon className="size-3!" />
+        из другого агента
+      </span>,
+    );
+  return (
+    <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-normal text-muted-foreground">
+      {parts.flatMap((p, i) => (i ? [<span key={`dot${i}`} aria-hidden>·</span>, p] : [p]))}
+      {pin && (
+        <span title="Закреплён" aria-label="Закреплён" className="ml-auto inline-flex items-center text-amber-600 dark:text-amber-400">
+          <PinIcon className="size-3! fill-amber-500/20 dark:fill-amber-400/20" />
+        </span>
+      )}
+    </div>
+  );
+}
 
 function ChatRow({
   c,
@@ -34,14 +85,51 @@ function ChatRow({
   onPick,
   showPin = true,
   title,
+  project,
 }: {
   c: ChatSummary;
   active: boolean;
   onPick: () => void;
   showPin?: boolean;
   title?: string;
+  /** shown on the phone under the title (pinned list in «Код», where rows are not grouped by project) */
+  project?: string;
 }) {
+  const { isMobile } = useSidebar();
+  const [menu, setMenu] = useState(false);
+  const press = useLongPress(() => {
+    haptic('tap');
+    setMenu(true);
+  });
   const pinnedMark = showPin && c.pinned && !c.archived && !c.projectArchived;
+  if (isMobile) {
+    // full title in up to two lines, everything else below it; long press → actions with the whole title
+    const pinMark = c.pinned && !c.archived && !c.projectArchived;
+    return (
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          isActive={active}
+          onClick={() => !press.consumed() && onPick()}
+          {...press.handlers}
+          className="h-auto min-h-12 items-start gap-2.5 py-2.5 select-none [-webkit-touch-callout:none]"
+        >
+          <AgentMark agent={c.agent} className="mt-0.5 opacity-90" />
+          <div className="min-w-0 flex-1">
+            <div className={cn('line-clamp-2 leading-snug [overflow-wrap:anywhere]', c.unread && 'font-semibold')}>{c.title}</div>
+            <ChatMeta c={c} project={project} pin={pinnedMark} />
+          </div>
+        </SidebarMenuButton>
+        <ChatActions
+          chat={c}
+          sheet={{
+            open: menu,
+            onOpenChange: setMenu,
+            details: <ChatMeta c={c} project={(c.mode ?? 'code') === 'code' ? projectLabel(c.cwd) || c.cwd : undefined} pin={pinMark} />,
+          }}
+        />
+      </SidebarMenuItem>
+    );
+  }
   return (
     <SidebarMenuItem className="flex items-center gap-1">
       <SidebarMenuButton isActive={active} onClick={onPick} className="h-auto min-h-10 min-w-0 flex-1 gap-2 py-2" title={title ?? c.title}>
@@ -187,6 +275,12 @@ export function AppSidebar() {
             <div className="truncate text-[11px] text-muted-foreground">Claude Code · Codex · Antigravity</div>
           </div>
           {!connected && everConnected && <WifiOffIcon className="size-4 text-destructive" aria-label="нет связи" />}
+          {isMobile && (
+            // the panel covers the whole phone screen: no backdrop to tap
+            <Button variant="ghost" size="icon" className="-mr-1 size-10" onClick={() => setOpenMobile(false)} aria-label="Закрыть список">
+              <XIcon className="size-5" />
+            </Button>
+          )}
         </div>
         <ModeSwitch mode={mode} />
         <div className="flex gap-1.5">
@@ -245,6 +339,7 @@ export function AppSidebar() {
                       onPick={() => pick(c.id)}
                       showPin={false}
                       title={mode === 'code' ? `${c.title} · ${projectLabel(c.cwd) || c.cwd}` : c.title}
+                      project={mode === 'code' ? projectLabel(c.cwd) || c.cwd : undefined}
                     />
                   ))}
                 </SidebarMenu>
