@@ -20,7 +20,7 @@ runtime=/home/klemid/.local/share/mcc-klemid/agents
 state=/home/klemid/.local/share/mcc-agents/state.json
 node_dir=/home/klemid/.local/share/node/node-v24.22.3-linux-x64/bin
 export PATH="$node_dir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-for command in runuser node npm curl tar rsync cp chown systemctl mktemp mv diff mcc-build; do
+for command in runuser node npm curl tar rsync cp chown systemctl mktemp mv diff; do
   command -v "$command" >/dev/null || { echo "Не найдена команда: $command" >&2; exit 1; }
 done
 as_user() { runuser -u klemid -- env PATH="$PATH" NEXT_TELEMETRY_DISABLED=1 "$@"; }
@@ -45,7 +45,7 @@ echo "План: проверки → сборка веба отдельно → 
 [[ $agentd == 1 ]] && check_idle
 
 echo '→ проверка типов и тесты'
-as_user mcc-build npm run typecheck
+as_user npm run typecheck
 for t in chat-management-test permissions-test task-prompt-test tg-approvals-test; do
   [[ -f scripts/$t.mjs ]] && as_user node "scripts/$t.mjs" >/dev/null
 done
@@ -58,7 +58,7 @@ cp -a packages/protocol "$release/packages/"
 cp package.json package-lock.json "$release/"
 cp -a --reflink=auto node_modules "$release/node_modules"
 chown -R klemid:klemid "$release"
-as_user mcc-build npm --prefix "$release" run build:web
+as_user npm --prefix "$release" run build:web
 
 [[ $agentd == 1 ]] && check_idle
 backup=$(mktemp -d /var/backups/mcc-agents-deploy.XXXXXXXX)
