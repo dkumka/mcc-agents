@@ -78,6 +78,11 @@ class Store {
   private listeners = new Set<Listener>();
   private ws: WebSocket | null = null;
   private retry = 500;
+  /** Last message from the server (pongs included): a socket that went quiet is dead, not idle. */
+  private lastHeard = 0;
+  private hiddenAt = 0;
+  private pongCheck = 0;
+  private retryTimer = 0;
   private subs = new Set<string>();
   private idx: Record<string, Map<string, number>> = {};
   private waitingCreate = new Map<string, (chatId: string | null, err?: string) => void>();
@@ -103,8 +108,15 @@ class Store {
     this.set({ mode: storedMode() });
     this.applyRoute(routeFromUrl(), false);
     window.addEventListener('popstate', () => this.applyRoute(routeFromUrl(), false));
-    document.addEventListener('visibilitychange', () => this.sendVisible());
-    window.addEventListener('focus', () => this.sendVisible());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.hiddenAt = Date.now();
+      this.sendVisible();
+    });
+    window.addEventListener('focus', () => {
+      this.sendVisible();
+      if (document.visibilityState === 'visible') this.wake();
+    });
+    window.addEventListener('online', () => this.wake());
     this.connect();
   }
 
@@ -177,16 +189,19 @@ class Store {
   // ------------------------------------------------------------ socket
 
   private connect() {
+    clearTimeout(this.retryTimer); // wake() may get here before the scheduled retry: one socket, not two
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${window.location.host}/ws`);
     this.ws = ws;
     ws.onopen = () => {
       this.retry = 500;
+      this.lastHeard = Date.now();
       this.set({ connected: true, everConnected: true });
       for (const id of this.subs) this.raw({ t: 'subscribe', chatId: id });
       this.sendVisible();
     };
     ws.onmessage = (e) => {
+      this.lastHeard = Date.now();
       try {
         this.onMessage(JSON.parse(e.data));
       } catch (err) {
@@ -197,21 +212,52 @@ class Store {
       this.ws = null;
       this.set({ connected: false });
       if (this.retry >= 2000) checkAuth();
-      setTimeout(() => this.connect(), this.retry);
+      this.retryTimer = window.setTimeout(() => this.connect(), this.retry);
       this.retry = Math.min(this.retry * 2, 8000);
     };
     ws.onerror = () => ws.close();
     // keep the socket from idling out behind proxies; also detect dead links on mobile
     const ping = setInterval(() => {
-      if (ws.readyState !== WebSocket.OPEN) return clearInterval(ping);
+      if (ws.readyState !== WebSocket.OPEN || ws !== this.ws) return clearInterval(ping);
+      // two pings without a pong: the link is gone even though the socket still says OPEN
+      if (document.visibilityState === 'visible' && Date.now() - this.lastHeard > 45_000) return this.reconnect();
       this.raw({ t: 'ping' });
     }, 20_000);
   }
 
-  /** Mobile Safari often keeps a dead socket after sleep — force a reconnect when coming back. */
+  /**
+   * Back on screen / network changed. After sleep the socket often still says OPEN but is dead (the phone froze the
+   * app, the server dropped it, the FIN never arrived) and only a TCP timeout — minutes — would tell. So: away for a
+   * while → new socket right away; briefly → ping and reconnect unless the server answers quickly.
+   */
   wake() {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.raw({ t: 'ping' });
-    else if (!this.ws) this.connect();
+    const ws = this.ws;
+    if (!ws) return this.connect();
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
+    this.hiddenAt = 0;
+    if (away > 30_000) return this.reconnect();
+    const sent = Date.now();
+    this.raw({ t: 'ping' });
+    clearTimeout(this.pongCheck);
+    this.pongCheck = window.setTimeout(() => {
+      if (this.ws === ws && this.lastHeard < sent) this.reconnect();
+    }, 2500);
+  }
+
+  /** Drop the current socket without waiting for it to close and connect again (subscriptions are resent on open). */
+  private reconnect() {
+    const ws = this.ws;
+    clearTimeout(this.pongCheck);
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+      try {
+        ws.close();
+      } catch {}
+    }
+    this.ws = null;
+    this.retry = 500;
+    this.connect();
   }
 
   private raw(m: ClientMessage) {
