@@ -3,10 +3,12 @@
 Local speech-to-text HTTP service for MCC Agents (GigaAM-v4 RNN-T, ONNX int8 + GigaAM VAD).
 
 Architecture:
-- Lightweight stdlib HTTP supervisor (~25 MiB RAM in idle, no torch/onnxruntime imported here).
-- Spawns a single worker subprocess lazily on the first /transcribe request.
-- Worker holds the ONNX int8 model warm for MCC_VOICE_IDLE_SEC (default 900s = 15 min),
-  then terminates cleanly so 100% of model RAM is returned to the OS.
+- Lightweight stdlib HTTP supervisor (~25 MiB RAM, no torch/onnxruntime imported here).
+- Preloads a single worker subprocess on startup (MCC_VOICE_PRELOAD=1) and keeps the ONNX int8
+  model warm in RAM so dictations avoid cold starts (MCC_VOICE_IDLE_SEC=0 disables idle unload).
+- Unloads the worker automatically only under memory pressure (MemAvailable < MCC_VOICE_UNLOAD_MEM_MB,
+  default 2048 MiB) or optional idle timeout (MCC_VOICE_IDLE_SEC > 0), and re-warms once memory
+  recovers (MemAvailable >= MCC_VOICE_RELOAD_MEM_MB, default 3072 MiB) after a cooldown.
 - Strict concurrency = 1 with bounded waiting queue + MemAvailable / loadavg overload guard.
 """
 
@@ -35,10 +37,16 @@ DATA_DIR = Path(os.environ.get("MCC_VOICE_DIR", "/home/klemid/.local/share/mcc-v
 MODEL_DIR = DATA_DIR / "models" / "gigaam-v4-onnx-int8"
 FFMPEG_BIN = os.environ.get("MCC_VOICE_FFMPEG") or str(DATA_DIR / "bin" / "ffmpeg")
 NUM_THREADS = int(os.environ.get("MCC_VOICE_THREADS", "4"))
-IDLE_UNLOAD_SEC = int(os.environ.get("MCC_VOICE_IDLE_SEC", "900"))
+IDLE_UNLOAD_SEC = int(os.environ.get("MCC_VOICE_IDLE_SEC", "0"))
+PRELOAD = os.environ.get("MCC_VOICE_PRELOAD", "1").strip().lower() not in ("0", "false", "no", "off")
 MAX_QUEUE = int(os.environ.get("MCC_VOICE_MAX_QUEUE", "3"))
 MAX_AUDIO_BYTES = int(os.environ.get("MCC_VOICE_MAX_BYTES", str(20 * 1024 * 1024)))
 MIN_MEM_AVAIL_MB = int(os.environ.get("MCC_VOICE_MIN_MEM_MB", "1400"))
+UNLOAD_MEM_MB = int(os.environ.get("MCC_VOICE_UNLOAD_MEM_MB", "2048"))
+RELOAD_MEM_MB = int(os.environ.get("MCC_VOICE_RELOAD_MEM_MB", "3072"))
+RELOAD_COOLDOWN_SEC = int(os.environ.get("MCC_VOICE_RELOAD_COOLDOWN_SEC", "60"))
+RELOAD_MAX_LOAD1 = float(os.environ.get("MCC_VOICE_RELOAD_MAX_LOAD1", "4.0"))
+REAP_INTERVAL_SEC = max(0.5, float(os.environ.get("MCC_VOICE_REAP_INTERVAL_SEC", "15")))
 MAX_LOAD1 = float(os.environ.get("MCC_VOICE_MAX_LOAD1", "6.5"))
 WORKER_TIMEOUT_SEC = int(os.environ.get("MCC_VOICE_TIMEOUT_SEC", "85"))
 
@@ -204,8 +212,11 @@ class WorkerManager:
         self._state_lock = threading.Lock()
         self._exec_lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
+        self._spawning_proc: subprocess.Popen[str] | None = None
         self._last_used: float = 0.0
+        self._unloaded_for_mem_at: float = 0.0
         self._busy = False
+        self._preloading = False
         self._queued = 0
         self._stop_event = threading.Event()
         self._reaper = threading.Thread(target=self._reap_loop, daemon=True)
@@ -217,38 +228,57 @@ class WorkerManager:
     def status(self) -> dict[str, Any]:
         with self._state_lock:
             loaded = self._is_alive_locked()
+            preloading = self._preloading
             busy = self._busy
             queued = self._queued
         return {
             "ok": True,
             "model": MODEL_ID,
             "loaded": loaded,
+            "preloading": preloading,
             "busy": busy,
             "queued": queued,
             "threads": NUM_THREADS,
+            "preload": PRELOAD,
             "idleUnloadSec": IDLE_UNLOAD_SEC,
+            "unloadMemMB": UNLOAD_MEM_MB,
+            "reloadMemMB": RELOAD_MEM_MB,
             "memAvailMB": read_mem_avail_mb(),
             "load1": read_load1(),
         }
 
-    def _kill_worker_locked(self) -> None:
-        p = self._proc
-        self._proc = None
+    @staticmethod
+    def _terminate_proc(p: subprocess.Popen[str] | None, *, graceful: bool = True) -> None:
         if p is None:
             return
         try:
             if p.poll() is None:
-                try:
-                    if p.stdin:
-                        p.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
-                        p.stdin.flush()
-                    p.wait(timeout=3)
-                except Exception:
+                if graceful:
+                    try:
+                        if p.stdin:
+                            p.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                            p.stdin.flush()
+                        p.wait(timeout=3)
+                    except Exception:
+                        p.terminate()
+                        try:
+                            p.wait(timeout=3)
+                        except Exception:
+                            p.kill()
+                            try:
+                                p.wait(timeout=2)
+                            except Exception:
+                                pass
+                else:
                     p.terminate()
                     try:
                         p.wait(timeout=3)
                     except Exception:
                         p.kill()
+                        try:
+                            p.wait(timeout=2)
+                        except Exception:
+                            pass
         finally:
             for stream in (p.stdin, p.stdout, p.stderr):
                 try:
@@ -257,30 +287,187 @@ class WorkerManager:
                 except Exception:
                     pass
 
-    def _reap_loop(self) -> None:
-        while not self._stop_event.wait(15.0):
-            if IDLE_UNLOAD_SEC <= 0:
-                continue
-            with self._state_lock:
-                should_unload = (
-                    self._is_alive_locked()
-                    and not self._busy
-                    and self._queued == 0
-                    and (time.monotonic() - self._last_used) >= IDLE_UNLOAD_SEC
+    def _kill_worker_locked(self) -> None:
+        p = self._proc
+        self._proc = None
+        self._terminate_proc(p, graceful=True)
+
+    def preload_async(self) -> None:
+        if not PRELOAD:
+            return
+
+        def _run() -> None:
+            if self._stop_event.is_set():
+                return
+            mem_mb = read_mem_avail_mb()
+            load1 = read_load1()
+            min_start_mem = max(MIN_MEM_AVAIL_MB, UNLOAD_MEM_MB)
+            if 0 <= mem_mb < min_start_mem:
+                print(
+                    f"[voice-local] deferring initial preload (MemAvailable={mem_mb} MiB < {min_start_mem} MiB)",
+                    flush=True,
                 )
-            if should_unload and self._exec_lock.acquire(blocking=False):
+                with self._state_lock:
+                    self._unloaded_for_mem_at = time.monotonic()
+                return
+            if load1 > RELOAD_MAX_LOAD1:
+                print(
+                    f"[voice-local] deferring initial preload (load1={load1} > {RELOAD_MAX_LOAD1})",
+                    flush=True,
+                )
+                with self._state_lock:
+                    self._unloaded_for_mem_at = time.monotonic()
+                return
+            if not self._exec_lock.acquire(blocking=False):
+                return
+            try:
+                with self._state_lock:
+                    if self._is_alive_locked() or self._stop_event.is_set():
+                        return
+                    self._preloading = True
+                try:
+                    self._ensure_worker()
+                except Exception as exc:
+                    if not self._stop_event.is_set():
+                        print(f"[voice-local] initial preload failed: {exc}", flush=True)
+                        with self._state_lock:
+                            self._unloaded_for_mem_at = time.monotonic()
+                finally:
+                    with self._state_lock:
+                        self._preloading = False
+            finally:
+                self._exec_lock.release()
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _reap_loop(self) -> None:
+        while not self._stop_event.wait(REAP_INTERVAL_SEC):
+            # 1. Reap unexpectedly exited worker so status & auto-reload stay accurate
+            with self._state_lock:
+                dead_proc = (
+                    self._proc is not None
+                    and self._proc.poll() is not None
+                    and not self._busy
+                    and not self._preloading
+                )
+            if dead_proc and self._exec_lock.acquire(blocking=False):
                 try:
                     with self._state_lock:
-                        if (
-                            self._is_alive_locked()
-                            and not self._busy
-                            and self._queued == 0
-                            and (time.monotonic() - self._last_used) >= IDLE_UNLOAD_SEC
-                        ):
-                            print("[voice-local] idle timeout reached — unloading worker", flush=True)
+                        if self._proc is not None and self._proc.poll() is not None and not self._busy:
+                            rc = self._proc.returncode
+                            print(f"[voice-local] worker exited unexpectedly (code={rc})", flush=True)
                             self._kill_worker_locked()
+                            if PRELOAD and IDLE_UNLOAD_SEC <= 0:
+                                self._unloaded_for_mem_at = time.monotonic()
                 finally:
                     self._exec_lock.release()
+                continue
+
+            # 2. Unload idle worker under memory pressure
+            if UNLOAD_MEM_MB > 0:
+                mem_mb = read_mem_avail_mb()
+                if 0 <= mem_mb < UNLOAD_MEM_MB:
+                    with self._state_lock:
+                        should_unload_mem = (
+                            self._is_alive_locked()
+                            and not self._busy
+                            and not self._preloading
+                            and self._queued == 0
+                        )
+                    if should_unload_mem and self._exec_lock.acquire(blocking=False):
+                        try:
+                            mem_now = read_mem_avail_mb()
+                            with self._state_lock:
+                                if (
+                                    self._is_alive_locked()
+                                    and not self._busy
+                                    and not self._preloading
+                                    and self._queued == 0
+                                    and 0 <= mem_now < UNLOAD_MEM_MB
+                                ):
+                                    print(
+                                        f"[voice-local] low memory (MemAvailable={mem_now} MiB < {UNLOAD_MEM_MB} MiB) — unloading worker",
+                                        flush=True,
+                                    )
+                                    self._kill_worker_locked()
+                                    self._unloaded_for_mem_at = time.monotonic()
+                        finally:
+                            self._exec_lock.release()
+                    continue
+
+            # 3. Optional idle timeout unload (disabled when MCC_VOICE_IDLE_SEC=0)
+            if IDLE_UNLOAD_SEC > 0:
+                with self._state_lock:
+                    should_unload_idle = (
+                        self._is_alive_locked()
+                        and not self._busy
+                        and not self._preloading
+                        and self._queued == 0
+                        and (time.monotonic() - self._last_used) >= IDLE_UNLOAD_SEC
+                    )
+                if should_unload_idle and self._exec_lock.acquire(blocking=False):
+                    try:
+                        with self._state_lock:
+                            if (
+                                self._is_alive_locked()
+                                and not self._busy
+                                and not self._preloading
+                                and self._queued == 0
+                                and (time.monotonic() - self._last_used) >= IDLE_UNLOAD_SEC
+                            ):
+                                print("[voice-local] idle timeout reached — unloading worker", flush=True)
+                                self._kill_worker_locked()
+                    finally:
+                        self._exec_lock.release()
+                    continue
+
+            # 4. Auto-reload after low-memory unload / deferred preload once memory & load recover
+            if PRELOAD and RELOAD_MEM_MB > 0:
+                with self._state_lock:
+                    should_reload = (
+                        not self._is_alive_locked()
+                        and not self._busy
+                        and not self._preloading
+                        and self._queued == 0
+                        and self._unloaded_for_mem_at > 0
+                        and (time.monotonic() - self._unloaded_for_mem_at) >= RELOAD_COOLDOWN_SEC
+                    )
+                if should_reload:
+                    mem_mb = read_mem_avail_mb()
+                    load1 = read_load1()
+                    reload_threshold = max(
+                        RELOAD_MEM_MB,
+                        MIN_MEM_AVAIL_MB,
+                        (UNLOAD_MEM_MB + 1) if UNLOAD_MEM_MB > 0 else 0,
+                    )
+                    if (mem_mb < 0 or mem_mb >= reload_threshold) and (load1 < 0 or load1 <= RELOAD_MAX_LOAD1):
+                        if self._exec_lock.acquire(blocking=False):
+                            try:
+                                with self._state_lock:
+                                    if (
+                                        self._is_alive_locked()
+                                        or self._busy
+                                        or self._queued > 0
+                                        or self._stop_event.is_set()
+                                    ):
+                                        continue
+                                    self._preloading = True
+                                print(
+                                    f"[voice-local] memory recovered (MemAvailable={mem_mb} MiB >= {reload_threshold} MiB, load1={load1}) — preloading worker",
+                                    flush=True,
+                                )
+                                try:
+                                    self._ensure_worker()
+                                except Exception as exc:
+                                    if not self._stop_event.is_set():
+                                        print(f"[voice-local] preload retry failed: {exc}", flush=True)
+                                        with self._state_lock:
+                                            self._unloaded_for_mem_at = time.monotonic()
+                                finally:
+                                    with self._state_lock:
+                                        self._preloading = False
+                            finally:
+                                self._exec_lock.release()
 
     def _read_line_timeout(self, proc: subprocess.Popen[str], timeout_sec: float) -> str:
         assert proc.stdout is not None
@@ -317,6 +504,11 @@ class WorkerManager:
             text=True,
             bufsize=1,
         )
+        with self._state_lock:
+            if self._stop_event.is_set():
+                self._terminate_proc(proc, graceful=False)
+                raise RuntimeError("Service shutting down")
+            self._spawning_proc = proc
         try:
             line = self._read_line_timeout(proc, 45.0)
             msg = json.loads(line)
@@ -324,15 +516,21 @@ class WorkerManager:
                 raise RuntimeError(f"Worker startup error: {msg}")
             print(f"[voice-local] worker ready (model load {msg.get('loadMs')} ms)", flush=True)
         except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+            with self._state_lock:
+                if self._spawning_proc is proc:
+                    self._spawning_proc = None
+            self._terminate_proc(proc, graceful=False)
             raise
 
         with self._state_lock:
+            if self._spawning_proc is proc:
+                self._spawning_proc = None
+            if self._stop_event.is_set():
+                self._terminate_proc(proc, graceful=False)
+                raise RuntimeError("Service shutting down")
             self._proc = proc
             self._last_used = time.monotonic()
+            self._unloaded_for_mem_at = 0.0
         return proc
 
     def transcribe(self, audio_bytes: bytes, content_type: str) -> dict[str, Any]:
@@ -375,6 +573,8 @@ class WorkerManager:
                 except (TimeoutError, RuntimeError, BrokenPipeError, OSError):
                     with self._state_lock:
                         self._kill_worker_locked()
+                        if PRELOAD and IDLE_UNLOAD_SEC <= 0:
+                            self._unloaded_for_mem_at = time.monotonic()
                     raise
                 finally:
                     with self._state_lock:
@@ -388,22 +588,35 @@ class WorkerManager:
     def shutdown(self) -> None:
         self._stop_event.set()
         with self._state_lock:
+            spawning = self._spawning_proc
+            self._spawning_proc = None
             self._kill_worker_locked()
+        if spawning is not None:
+            self._terminate_proc(spawning, graceful=False)
 
 
 def make_handler(manager: WorkerManager):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
+            if (
+                len(args) >= 2
+                and str(args[0]).startswith("GET /health")
+                and str(args[1]) == "200"
+            ):
+                return
             print(f"[voice-local] {self.address_string()} {fmt % args}", flush=True)
 
         def _send_json(self, status: int, body: dict[str, Any]) -> None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def do_GET(self) -> None:
             if self.path.split("?", 1)[0] == "/health":
@@ -465,6 +678,7 @@ def main() -> None:
 
     manager = WorkerManager()
     server = ThreadingHTTPServer((args.host, args.port), make_handler(manager))
+    server.daemon_threads = True
 
     def handle_sig(signum: int, _frame: Any) -> None:
         print(f"[voice-local] signal {signum}, shutting down", flush=True)
@@ -475,9 +689,12 @@ def main() -> None:
 
     print(
         f"[voice-local] listening on http://{args.host}:{args.port} "
-        f"(model={MODEL_ID}, threads={NUM_THREADS}, idleUnload={IDLE_UNLOAD_SEC}s)",
+        f"(model={MODEL_ID}, threads={NUM_THREADS}, preload={PRELOAD}, "
+        f"idleUnload={IDLE_UNLOAD_SEC}s, unloadMem={UNLOAD_MEM_MB}MiB, reloadMem={RELOAD_MEM_MB}MiB)",
         flush=True,
     )
+    if PRELOAD:
+        manager.preload_async()
     try:
         server.serve_forever()
     finally:
