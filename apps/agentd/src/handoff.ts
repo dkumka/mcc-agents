@@ -16,7 +16,7 @@ import { UPLOADS_DIR } from './uploads.ts';
  * A conversation («Беседа», ~/chat/…) is not a project: no git, and of the steps only web lookups and the files it made.
  */
 
-export const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+export const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
 
 /** Above this the earlier long answers are shortened (the last ones stay whole). */
 const SOFT_LIMIT = 300_000;

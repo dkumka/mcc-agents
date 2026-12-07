@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { AgentKind, ClientMessage, ServerMessage } from '@mcc-agents/protocol';
+import type { AgentCapabilities, AgentKind, ChatSettings, ClientMessage, ServerMessage } from '@mcc-agents/protocol';
 import { config } from './config.ts';
+import { store } from './store.ts';
 import { HttpError, gitStatus, listDir, readFile, searchFiles, tailFile } from './fsapi.ts';
 import type { Client, Hub } from './hub.ts';
 import { logger } from './log.ts';
@@ -21,6 +22,24 @@ function json(res: http.ServerResponse, status: number, body: unknown) {
   const data = JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(data);
+}
+
+/**
+ * A new chat starts with what was chosen last time for this agent (model + effort; lastSettings is written on create,
+ * handoff and every settings change in a chat), on any device; the agent's own defaults only where nothing was chosen
+ * yet or the choice no longer exists. Permissions are not remembered: a new chat is always «Авто».
+ */
+function withLastChoice(caps: AgentCapabilities, last: ChatSettings): AgentCapabilities {
+  if (!caps.available) return caps;
+  const d = { ...caps.defaults };
+  const model = last.model ? caps.models.find((m) => m.id === last.model) : undefined;
+  if (model) d.model = model.id;
+  const cur = caps.models.find((m) => m.id === d.model);
+  const levels = cur?.efforts ?? [];
+  if (last.effort && levels.includes(last.effort)) d.effort = last.effort;
+  else if (d.effort && levels.length && !levels.includes(d.effort)) d.effort = cur?.defaultEffort;
+  else if (!levels.length && cur) d.effort = undefined;
+  return { ...caps, defaults: d };
 }
 
 async function api(hub: Hub, req: http.IncomingMessage, res: http.ServerResponse) {
@@ -48,7 +67,7 @@ async function api(hub: Hub, req: http.IncomingMessage, res: http.ServerResponse
         const agent = q.get('agent') as AgentKind;
         const a = hub.adapters[agent];
         if (!a) throw new HttpError(400, 'unknown agent');
-        return json(res, 200, await a.capabilities(q.get('cwd') || config.home));
+        return json(res, 200, withLastChoice(await a.capabilities(q.get('cwd') || config.home), store.lastSettings(agent)));
       }
       case '/api/files':
         return json(res, 200, await searchFiles(q.get('cwd') ?? '', q.get('q') ?? ''));

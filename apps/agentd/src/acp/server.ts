@@ -4,15 +4,24 @@ import readline from 'node:readline';
 import { config } from '../config.ts';
 import { logger } from '../log.ts';
 
-const log = logger('agy-acp');
 type Json = Record<string, any>;
 
+export interface AcpServerOptions {
+  /** For logs and errors: «agy acp», «opencode acp». */
+  name: string;
+  /** Binary path, read on every start (config may point elsewhere). */
+  bin: () => string;
+  args?: string[];
+}
+
 /**
- * One long-lived `agy acp` — the official Agent Client Protocol server of the Antigravity CLI (JSON-RPC 2.0, NDJSON over
- * stdio), the same thing editors (Zed, JetBrains) talk to. One process serves every session; restarts itself on exit.
- * Events: 'notification' (method, params), 'request' (id, method, params), 'ready' (initialize result), 'exit'.
+ * One long-lived ACP server of a CLI (`agy acp`, `opencode acp`): the official Agent Client Protocol (JSON-RPC 2.0, NDJSON
+ * over stdio), the same thing editors (Zed, JetBrains) talk to. One process serves every session; restarts itself after a
+ * crash of a working server. Events: 'notification' (method, params), 'request' (id, method, params), 'ready', 'exit'.
  */
 export class AcpServer extends EventEmitter {
+  private opts: AcpServerOptions;
+  private log: ReturnType<typeof logger>;
   private child: ChildProcessWithoutNullStreams | null = null;
   private seq = 0;
   private waiters = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout; method: string }>();
@@ -24,35 +33,44 @@ export class AcpServer extends EventEmitter {
   info: Json = {};
   lastError?: string;
 
+  constructor(opts: AcpServerOptions) {
+    super();
+    this.opts = opts;
+    this.log = logger(opts.name.replace(/\s+/g, '-'));
+  }
+
   start(): Promise<void> {
-    if (this.stopped) return Promise.reject(new Error('agy acp остановлен'));
+    if (this.stopped) return Promise.reject(new Error(`${this.opts.name} остановлен`));
     if (this.ready) return Promise.resolve();
     if (this.starting) return this.starting;
     this.starting = new Promise<void>((resolve, reject) => {
-      log.info('spawn agy acp');
-      const child = spawn(config.agyBin, ['acp'], { cwd: config.home, stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
+      this.log.info(`spawn ${this.opts.name}`);
+      const child = spawn(this.opts.bin(), this.opts.args ?? ['acp'], { cwd: config.home, stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
       this.child = child;
       child.stdin.on('error', () => {});
       const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
       rl.on('line', (line) => this.onLine(line));
-      child.stderr.on('data', (b: Buffer) => log.debug('stderr', b.toString().slice(0, 500)));
+      child.stderr.on('data', (b: Buffer) => this.log.debug('stderr', b.toString().slice(0, 500)));
+      let spawnError: Error | undefined;
       child.on('error', (e) => {
+        spawnError = e;
         this.lastError = e.message;
-        log.error('spawn failed', e);
+        this.log.error('spawn failed', e);
       });
-      child.on('exit', (code) => {
-        log.warn(`agy acp exited code=${code}`);
+      child.on('close', (code) => {
+        const failure = spawnError ?? new Error(`${this.opts.name} завершился`);
+        this.log.warn(`${this.opts.name} exited code=${code}`);
         this.ready = false;
         this.child = null;
         this.starting = null;
         for (const w of this.waiters.values()) {
           if (w.timer) clearTimeout(w.timer);
-          w.reject(new Error('agy acp завершился'));
+          w.reject(failure);
         }
         this.waiters.clear();
         this.emit('exit');
-        reject(new Error('agy acp завершился'));
-        if (!this.stopped && this.everReady) {
+        reject(failure);
+        if (!this.stopped && this.everReady && !spawnError) {
           // only respawn by itself after a crash of a working server; a failing start is retried by the next request
           setTimeout(() => this.start().catch(() => {}), this.backoff);
           this.backoff = Math.min(this.backoff * 2, 60_000);
@@ -121,7 +139,7 @@ export class AcpServer extends EventEmitter {
   }
 
   private write(obj: Json) {
-    if (!this.child) throw new Error('agy acp не запущен');
+    if (!this.child) throw new Error(`${this.opts.name} не запущен`);
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\n');
   }
 

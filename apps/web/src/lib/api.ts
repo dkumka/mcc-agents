@@ -78,17 +78,6 @@ export function uploadFile(file: File, onProgress?: (p: number) => void): { prom
   return { promise, abort: () => xhr.abort() };
 }
 
-const capsCache = new Map<string, { at: number; p: Promise<AgentCapabilities> }>();
-export function capsCached(agent: AgentKind, cwd?: string) {
-  const key = `${agent}|${cwd ?? ''}`;
-  const hit = capsCache.get(key);
-  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.p;
-  const p = api.caps(agent, cwd);
-  p.catch(() => capsCache.delete(key));
-  capsCache.set(key, { at: Date.now(), p });
-  return p;
-}
-
 /** Delete one stored dictation (or all of them). */
 export async function deleteVoice(id: string | 'all'): Promise<number> {
   const r = await fetch(`/api/voice/delete?${id === 'all' ? 'all=1' : `id=${encodeURIComponent(id)}`}`, { method: 'POST' });

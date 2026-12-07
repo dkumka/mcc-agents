@@ -21,6 +21,8 @@ export const config = {
   codexBin: process.env.CODEX_BIN ?? 'codex',
   /** Antigravity CLI — the official installer puts it into ~/.local/bin (not always on the service's PATH). */
   agyBin: process.env.AGY_BIN ?? path.join(home, '.local/bin/agy'),
+  /** OpenCode executable; set OPENCODE_BIN for a different installation path. */
+  opencodeBin: process.env.OPENCODE_BIN ?? path.join(home, '.npm-global/bin/opencode'),
   claudeProjects: path.join(home, '.claude/projects'),
   /**
    * Agents' own files the viewer may show: Antigravity artifacts (brain/<conversation>/: plans, tasks, walkthroughs) and

@@ -13,7 +13,7 @@ import { store, useStore } from '@/lib/store';
 import { ui, useUi } from '@/lib/ui';
 import { useCaps } from './chat-view';
 import { SettingsChips } from './composer';
-import { AgentCards, ProjectPicker, autoMode, lastSettings } from './new-chat';
+import { AgentCards, ProjectPicker, newChatSettings } from './new-chat';
 
 /** Open «Продолжить в другом агенте» for a chat (menu, limit errors). */
 export function openHandoff(chatId: string) {
@@ -62,16 +62,9 @@ export function HandoffDialog() {
     };
   }, [toProject]);
 
-  // model / effort as last time for that agent, permissions — «Авто» (as a new chat)
+  // the agent's defaults, as a new chat
   useEffect(() => {
-    if (!caps) return;
-    const last = lastSettings(agent);
-    const models = caps.models.map((m) => m.id);
-    setSettings({
-      model: last.model && models.includes(last.model) ? last.model : caps.defaults.model,
-      effort: last.effort ?? caps.defaults.effort,
-      permissionMode: autoMode(caps),
-    });
+    if (caps) setSettings(newChatSettings(caps));
   }, [caps, agent]);
 
   const close = () => ui.set({ handoff: null });
@@ -132,7 +125,11 @@ export function HandoffDialog() {
           )}
           <AgentCards agent={agent} onChange={setAgent} agents={others} compact />
           <div className="flex min-h-9 flex-wrap items-center gap-1">
-            <SettingsChips caps={caps} settings={settings} onChange={(p) => setSettings((cur) => ({ ...cur, ...p }))} />
+            <SettingsChips caps={caps} settings={settings} onChange={(p) => {
+                setSettings((cur) => ({ ...cur, ...p }));
+                store.pick(agent, p);
+              }}
+            />
           </div>
           <div className="space-y-1.5">
             <label htmlFor="handoff-note" className="text-xs text-muted-foreground">

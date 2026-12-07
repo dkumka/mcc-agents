@@ -682,7 +682,12 @@ export class ClaudeAdapter implements Adapter {
       plan: r.account?.subscriptionType,
       models,
       permissionModes: CLAUDE_MODES,
-      defaults: { model: 'default', permissionMode: r.current_permission_mode ?? 'default' },
+      // a new chat: Opus at «high» (the user's choice, 2026-12-07); the CLI's own «default» if there is no opus alias
+      defaults: {
+        model: models.some((m: { id: string }) => m.id === 'opus') ? 'opus' : 'default',
+        effort: 'high',
+        permissionMode: r.current_permission_mode ?? 'default',
+      },
       commands: (r.commands ?? []).map((c: Json) => ({ name: String(c.name), description: c.description, argumentHint: c.argumentHint })),
     };
   }

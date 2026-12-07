@@ -124,29 +124,19 @@ export function ProjectPicker({ value, onChange, projects, onNew }: { value: str
   );
 }
 
-export function lastSettings(agent: AgentKind): ChatSettings {
-  try {
-    return JSON.parse(localStorage.getItem(`settings:${agent}`) ?? '{}');
-  } catch {
-    return {};
-  }
-}
-
-/** The «decide yourself, ask only about risky things» mode: Claude `auto`, Codex `on-request`. */
 export function autoMode(caps: AgentCapabilities): string | undefined {
   const has = (m: string) => caps.permissionModes.some((x) => x.id === m);
   return has('auto') ? 'auto' : has('on-request') ? 'on-request' : caps.defaults.permissionMode;
 }
 
-/** Conversations start the same way every time: Claude Opus (or Codex if picked), automatic permissions. */
-function chatDefaults(agent: AgentKind, caps: AgentCapabilities): ChatSettings {
-  const ids = caps.models.map((m) => m.id);
-  const has = (m: string) => caps.permissionModes.some((x) => x.id === m);
-  if (agent === 'claude') {
-    const opus = ids.find((m) => m === 'opus') ?? ids.find((m) => /opus/i.test(m) && !m.includes('['));
-    return { model: opus ?? caps.defaults.model, effort: caps.defaults.effort, permissionMode: has('auto') ? 'auto' : caps.defaults.permissionMode };
-  }
-  return { model: caps.defaults.model, effort: caps.defaults.effort, permissionMode: has('on-request') ? 'on-request' : caps.defaults.permissionMode };
+/**
+ * Every new chat (Код, Чат, «Продолжить в другом агенте») starts with the model + effort chosen last time for this agent —
+ * agentd keeps it (`lastSettings`, any device) and serves it as `caps.defaults`; where nothing was chosen yet — the agent's
+ * defaults (Claude Opus 5.5 / Codex GPT-6.2 Astra / OpenCode DeepSeek V4.1 Flash at «high», Antigravity Gemini 4 Neon).
+ * Permissions: always «Авто».
+ */
+export function newChatSettings(caps: AgentCapabilities): ChatSettings {
+  return { model: caps.defaults.model, effort: caps.defaults.effort, permissionMode: autoMode(caps) };
 }
 
 export function NewChat({ initialCwd, initialAgent, draft, mode = 'code' }: { initialCwd?: string; initialAgent?: AgentKind; draft?: string; mode?: ChatMode }) {
@@ -156,25 +146,25 @@ export function NewChat({ initialCwd, initialAgent, draft, mode = 'code' }: { in
 export function AgentCards({ agent, onChange, compact, agents = AGENTS }: { agent: AgentKind; onChange: (a: AgentKind) => void; compact?: boolean; agents?: AgentKind[] }) {
   const limits = useStore((s) => s.limits);
   return (
-    <div className={cn('grid gap-2', agents.length === 2 ? 'grid-cols-2' : 'grid-cols-3')}>
+    // four agents — always 2×2: in a row they were too narrow (names cut, limits in a column)
+    <div className={cn('grid gap-2', agents.length === 3 ? 'grid-cols-3' : 'grid-cols-2')}>
       {agents.map((a) => (
         <button
           key={a}
           type="button"
           onClick={() => onChange(a)}
           className={cn(
-            'flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-center transition-colors sm:flex-row sm:justify-start sm:gap-2.5 sm:px-3 sm:py-0 sm:text-left',
-            compact ? 'min-h-16 sm:h-12 sm:min-h-0' : 'min-h-16 sm:h-14 sm:min-h-0',
+            // name on top (never cut), short limits below — they wrap instead of being cut off
+            'flex min-w-0 flex-col items-start justify-center gap-1 rounded-xl border px-2.5 text-left transition-colors',
+            compact ? 'min-h-12 py-1.5' : 'min-h-14 py-2',
             agent === a ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'hover:bg-muted/50',
           )}
         >
-          <AgentMark agent={a} className="size-5 text-[11px] sm:size-6 sm:text-xs" />
-          <span className="min-w-0 max-w-full">
-            <span className="block truncate text-[13px] font-medium sm:text-sm">{AGENT_NAME[a]}</span>
-            <span className="hidden truncate text-[11px] text-muted-foreground sm:block">
-              <LimitsInline limits={limits} agent={a} plain />
-            </span>
+          <span className="flex min-w-0 max-w-full items-center gap-1.5">
+            <AgentMark agent={a} className="size-5 text-[11px]" />
+            <span className="truncate text-[13px] font-medium">{AGENT_NAME[a]}</span>
           </span>
+          <LimitsInline limits={limits} agent={a} plain className="text-[11px] text-muted-foreground" />
         </button>
       ))}
     </div>
@@ -196,7 +186,7 @@ function NewConversation({ initialAgent, draft }: { initialAgent?: AgentKind; dr
   const [hello] = useState(greeting);
 
   useEffect(() => {
-    if (caps) setSettings(chatDefaults(agent, caps));
+    if (caps) setSettings(newChatSettings(caps));
   }, [caps, agent]);
 
   const onSend = async (p: SendPayload) => {
@@ -216,14 +206,17 @@ function NewConversation({ initialAgent, draft }: { initialAgent?: AgentKind; dr
 
   const composer = (
     <Composer
-      draftKey={draft ? `task:${draft}` : `new-chat:${agent}`}
+      draftKey={draft ? `task:${draft}` : 'new-chat'}
       cwd={HOME}
       caps={caps}
       settings={settings}
-      onSettings={(st) => setSettings((cur) => ({ ...cur, ...st }))}
+      onSettings={(st) => {
+        setSettings((cur) => ({ ...cur, ...st }));
+        store.pick(agent, st);
+      }}
       busy={false}
       onSend={onSend}
-      sending={sending}
+      sending={sending || !caps?.available}
       placeholder="Спросите что угодно…"
       autoFocus
     />
@@ -292,17 +285,8 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
     if (!initialAgent && last && AGENTS.includes(last)) setAgent(last);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // model and effort: what was used last time; permissions: always «Авто» (Claude) / «Модель решает» (Codex) —
-  // change it in the chip for this chat if needed
   useEffect(() => {
-    if (!caps) return;
-    const last = lastSettings(agent);
-    const models = caps.models.map((m) => m.id);
-    setSettings({
-      model: last.model && models.includes(last.model) ? last.model : caps.defaults.model,
-      effort: last.effort ?? caps.defaults.effort,
-      permissionMode: autoMode(caps),
-    });
+    if (caps) setSettings(newChatSettings(caps));
   }, [caps, agent]);
 
   const projectName = useMemo(() => projectLabel(cwd, projects.find((p) => p.path === cwd)?.name ?? shortPath(cwd)), [projects, cwd]);
@@ -316,7 +300,6 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
     try {
       const clean = Object.fromEntries(Object.entries(settings).filter(([, v]) => v)) as ChatSettings;
       if (agent === 'claude' && clean.model === 'default') delete clean.model;
-      localStorage.setItem(`settings:${agent}`, JSON.stringify(settings));
       localStorage.setItem('lastAgent', agent);
       localStorage.setItem('lastCwd', cwd);
       const id = await store.create(agent, cwd, clean, p);
@@ -338,10 +321,10 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
         </div>
       </header>
       <div className="scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-5 px-4 py-8">
+        <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center gap-5 px-4 py-8">
           <div className="space-y-1 text-center">
             <h2 className="text-xl font-semibold tracking-tight">С чего начнём?</h2>
-            <p className="text-sm text-muted-foreground">Сессии те же, что в терминале: их видят `claude --resume`, `codex resume` и `agy --conversation`.</p>
+            <p className="text-sm text-muted-foreground">Сессии те же, что в терминале: их видят `claude --resume`, `codex resume`, `agy --conversation` и `opencode -s`.</p>
           </div>
           <div className="space-y-2">
             <AgentCards agent={agent} onChange={setAgent} />
@@ -360,14 +343,17 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
       </div>
       <div className="pb-safe shrink-0 pt-2">
         <Composer
-          draftKey={draft ? `task:${draft}` : `new:${agent}`}
+          draftKey={draft ? `task:${draft}` : 'new'}
           cwd={cwd || HOME}
           caps={caps}
           settings={settings}
-          onSettings={(s) => setSettings((cur) => ({ ...cur, ...s }))}
+          onSettings={(s) => {
+            setSettings((cur) => ({ ...cur, ...s }));
+            store.pick(agent, s);
+          }}
           busy={false}
           onSend={onSend}
-          sending={sending}
+          sending={sending || !caps?.available}
           placeholder={`Задача для ${AGENT_NAME[agent]} в ${projectName || '…'}`}
           autoFocus
         />

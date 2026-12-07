@@ -79,6 +79,7 @@ const MODE_SHORT: Record<string, string> = {
   untrusted: 'Спрос',
   acceptEdits: 'Правки',
   'accept-edits': 'Правки',
+  build: 'Работа',
   plan: 'План',
   auto: 'Авто',
   'on-request': 'Проект',
@@ -279,7 +280,20 @@ export function Composer({
 
   // drafts survive reloads and chat switches
   useEffect(() => {
-    setText(localStorage.getItem(`draft:${draftKey}`) ?? '');
+    let saved = localStorage.getItem(`draft:${draftKey}`);
+    if (saved === null && (draftKey === 'new' || draftKey === 'new-chat')) {
+      const preferred = draftKey === 'new' && localStorage.getItem('lastAgent') || 'claude';
+      for (const agent of [preferred, 'claude', 'codex', 'antigravity']) {
+        const oldKey = `draft:${draftKey}:${agent}`;
+        saved = localStorage.getItem(oldKey);
+        if (saved) {
+          localStorage.setItem(`draft:${draftKey}`, saved);
+          localStorage.removeItem(oldKey);
+          break;
+        }
+      }
+    }
+    setText(saved ?? '');
     setImages([]);
     setImagePreview(null);
     setAttachments([]);

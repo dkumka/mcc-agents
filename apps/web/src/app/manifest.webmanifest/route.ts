@@ -17,7 +17,7 @@ export function GET(req: Request) {
     id: '/',
     name: 'mcc agents',
     short_name: 'agents',
-    description: 'Claude Code, Codex и Antigravity на сервере mcc',
+    description: 'Claude Code, Codex, Antigravity и OpenCode на сервере mcc',
     lang: 'ru',
     start_url: '/',
     scope: '/',

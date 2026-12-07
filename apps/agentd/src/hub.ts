@@ -58,7 +58,7 @@ export interface Client {
   visible: string | null;
 }
 
-const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
 
 export class Hub implements ChatSink {
   adapters = {} as Record<AgentKind, Adapter>;
@@ -537,6 +537,14 @@ export class Hub implements ChatSink {
         const a = chat.state.approvals.find((x) => x.id === msg.decision.approvalId);
         this.tga.record(chat.id, msg.decision, 'web', a);
         await this.adapters[chat.agent].decide(chat, msg.decision);
+        return;
+      }
+      case 'pick': {
+        if (!this.adapters[msg.agent]) throw new Error('неизвестный агент');
+        const s: ChatSettings = { ...store.lastSettings(msg.agent) };
+        if (msg.settings.model !== undefined) s.model = msg.settings.model || undefined;
+        if (msg.settings.effort !== undefined) s.effort = msg.settings.effort || undefined;
+        store.setLastSettings(msg.agent, s);
         return;
       }
       case 'prefs': {

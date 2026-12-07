@@ -671,14 +671,15 @@ export class CodexAdapter implements Adapter {
           defaultEffort: m.defaultReasoningEffort ?? undefined,
           isDefault: !!m.isDefault,
         }));
-      const def = models.find((m) => m.isDefault) ?? models[0];
+      const def = models.find((m) => m.id === 'gpt-6.2-astra') ?? models.find((m) => m.isDefault) ?? models[0];
+      const effort = def?.efforts.includes('high') ? 'high' : def?.defaultEffort;
       const caps: AgentCapabilities = {
         agent: 'codex',
         available: true,
         plan: this.plan,
         models,
         permissionModes: CODEX_MODES,
-        defaults: { model: def?.id, effort: def?.defaultEffort, permissionMode: 'on-request' },
+        defaults: { model: def?.id, effort, permissionMode: 'on-request' },
         commands: [{ name: 'compact', description: 'Сжать контекст треда' }],
       };
       this.capsCache = { at: Date.now(), caps };

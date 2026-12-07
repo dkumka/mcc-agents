@@ -1,15 +1,16 @@
 import type { AgentKind, ChatStatus } from '@mcc-agents/protocol';
 import { cn } from '@/lib/utils';
 
-export const AGENT_NAME: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+export const AGENT_NAME: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
 
 const MARK: Record<AgentKind, { letter: string; cls: string }> = {
   claude: { letter: 'C', cls: 'bg-claude' },
   codex: { letter: 'X', cls: 'bg-codex text-background' },
   antigravity: { letter: 'A', cls: 'bg-antigravity' },
+  opencode: { letter: 'O', cls: 'bg-opencode text-background' },
 };
 
-/** Small square mark: orange "C" for Claude, slate "X" for Codex, blue "A" for Antigravity. */
+/** Small square mark: orange "C" for Claude, slate "X" for Codex, blue "A" for Antigravity, near-black "O" for OpenCode. */
 export function AgentMark({ agent, className }: { agent: AgentKind; className?: string }) {
   return (
     <span

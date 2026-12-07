@@ -488,6 +488,15 @@ class Store {
     this.send({ t: 'decide', chatId, decision });
   }
 
+  /** New-chat screens: a model / effort pick is this agent's last choice at once (survives switching agents, other devices). */
+  pick(agent: AgentKind, settings: ChatSettings) {
+    const p: ChatSettings = {};
+    if ('model' in settings) p.model = settings.model ?? '';
+    if ('effort' in settings) p.effort = settings.effort ?? '';
+    if (!('model' in p) && !('effort' in p)) return;
+    this.send({ t: 'pick', agent, settings: p });
+  }
+
   setSettings(chatId: string, settings: ChatSettings) {
     // Wait for the server patch: CLI permission changes can be rejected.
     this.send({ t: 'settings', chatId, settings });

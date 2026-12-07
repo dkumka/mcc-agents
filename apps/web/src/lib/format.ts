@@ -2,8 +2,13 @@ import type { AgentKind } from '@mcc-agents/protocol';
 
 const HOME = '/home/klemid';
 
-/** Fork / rewind from the web: Claude and Codex; Antigravity's ACP has neither. */
+/** Fork / rewind from a message: Claude and Codex (Antigravity's and OpenCode's ACP have no fork point). */
 export function canBranch(chatId: string): boolean {
+  return chatId.startsWith('claude:') || chatId.startsWith('codex:');
+}
+
+/** «Форк чата…» (the whole conversation): also OpenCode (`session/fork`); not Antigravity. */
+export function canForkWhole(chatId: string): boolean {
   return !chatId.startsWith('antigravity:');
 }
 
@@ -74,6 +79,7 @@ export function duration(ms?: number | null): string {
 
 export function terminalCommand(agent: AgentKind, nativeId: string, cwd: string): string {
   if (agent === 'antigravity') return `cd ${cwd} && agy --conversation ${nativeId}`;
+  if (agent === 'opencode') return `cd ${cwd} && opencode -s ${nativeId}`;
   return agent === 'claude' ? `cd ${cwd} && claude --resume ${nativeId}` : `cd ${cwd} && codex resume ${nativeId}`;
 }
 

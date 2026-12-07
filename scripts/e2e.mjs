@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // End-to-end smoke test against a running agentd (run ON THE SERVER — it starts real CLI sessions).
-// Usage: node scripts/e2e.mjs <socket> <claude|codex|antigravity> <cwd> [model]
+// Usage: node scripts/e2e.mjs <socket> <claude|codex|antigravity|opencode> <cwd> [model]
 import WebSocket from 'ws';
 
 const [sock, agent = 'claude', cwd = '/tmp/agent-spike/proj', model] = process.argv.slice(2);
@@ -12,8 +12,10 @@ let phase = 0;
 const settings =
   agent === 'claude'
     ? { model: model ?? 'haiku', permissionMode: 'default' }
-    : agent === 'antigravity'
-      ? { model: model ?? 'gemini-3.8-flash', permissionMode: 'default', effort: 'low' }
+    : agent === 'opencode'
+      ? { model: model ?? 'opencode-go/glm-5.3-flash', permissionMode: 'build' }
+      : agent === 'antigravity'
+      ? { model: model ?? 'gemini-4-neon', permissionMode: 'default', effort: 'low' }
       : { model, permissionMode: 'untrusted', effort: 'low' };
 
 ws.on('open', () => {

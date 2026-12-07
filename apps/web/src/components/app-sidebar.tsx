@@ -272,7 +272,7 @@ export function AppSidebar() {
           <div className="flex size-7 items-center justify-center rounded-md bg-foreground font-mono text-xs font-bold text-background">&gt;_</div>
           <div className="min-w-0 flex-1 leading-tight">
             <div className="text-sm font-semibold">mcc agents</div>
-            <div className="truncate text-[11px] text-muted-foreground">Claude Code · Codex · Antigravity</div>
+            <div className="truncate text-[11px] text-muted-foreground">Claude Code · Codex · Antigravity · OpenCode</div>
           </div>
           {!connected && everConnected && <WifiOffIcon className="size-4 text-destructive" aria-label="нет связи" />}
           {isMobile && (
@@ -419,7 +419,7 @@ export function AppSidebar() {
               <div key={a} className="flex min-w-0 items-center gap-1.5">
                 <AgentMark agent={a} className="size-3.5 shrink-0 text-[8px]" />
                 <LimitsInline limits={limits} agent={a} className="min-w-0 truncate" />
-                {!l?.windows.length && !l?.error && <span className="truncate">лимиты появятся после первого запроса</span>}
+                {!l?.windows.length && !l?.error && <span className="truncate">{a === 'opencode' ? 'OpenCode Go · нет данных о лимитах' : 'лимиты появятся после первого запроса'}</span>}
               </div>
             );
           })}

@@ -57,7 +57,23 @@ function formatAgo(ts?: number): string {
  * Antigravity counts per group of models: inline — the group of `model` (else the first, Gemini), the card — all groups.
  * When fetching limits fails (e.g. `agy /usage` eligibility error), shows «лимиты недоступны» with the reason in the popover.
  */
-export function LimitsInline({ limits, agent, model, className, plain }: { limits: AgentLimits[]; agent: AgentKind; model?: string; className?: string; plain?: boolean }) {
+/** Agent cards: «5 ч 4% · нед. 18%». */
+const SHORT_LABEL: Record<string, string> = { '5 часов': '5 ч', Неделя: 'нед.', Месяц: 'мес.' };
+
+/** `plain`: short text only, no card (inside another button — the agent cards). */
+export function LimitsInline({
+  limits,
+  agent,
+  model,
+  className,
+  plain,
+}: {
+  limits: AgentLimits[];
+  agent: AgentKind;
+  model?: string;
+  className?: string;
+  plain?: boolean;
+}) {
   const l = limits.find((x) => x.agent === agent);
   const [open, setOpen] = useState(false);
   const hover = useRef<number | undefined>(undefined);
@@ -79,11 +95,11 @@ export function LimitsInline({ limits, agent, model, className, plain }: { limit
       );
     }
     return (
-      <span className={cn('inline-flex items-center gap-2', className)}>
-        {grouped && <span>{shown[0]?.group}</span>}
+      <span className={cn('flex flex-wrap items-baseline gap-x-1.5 leading-tight', className)}>
+        {grouped && <span className="whitespace-nowrap">{shown[0]?.group}</span>}
         {shown.map((w) => (
-          <span key={w.id} className={cn('tabular', levelClass(w.usedPercent))}>
-            {w.label} {w.usedPercent}%
+          <span key={w.id} className={cn('whitespace-nowrap tabular', levelClass(w.usedPercent))}>
+            {SHORT_LABEL[w.label] ?? w.label} {w.usedPercent}%
           </span>
         ))}
       </span>
@@ -181,6 +197,8 @@ export function LimitsInline({ limits, agent, model, className, plain }: { limit
           <div className="border-t pt-2 text-[11px] text-muted-foreground">
             {agent === 'antigravity'
               ? `У каждой группы моделей свои лимиты. Обновляются после каждого ответа Antigravity; последние — ${ago}.`
+              : agent === 'opencode'
+                ? `OpenCode Go: обновляются после каждого ответа OpenCode; последние — ${ago}.`
               : `Данные приходят с ответами ${AGENT_NAME[agent]}; последние — ${ago}.`}
           </div>
         ) : null}

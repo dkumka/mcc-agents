@@ -1,11 +1,11 @@
 /**
  * Shared types for agentd ⇄ web. Everything the UI renders is a normalized ChatItem,
- * independent of which CLI (claude / codex / agy) produced it.
+ * independent of which CLI (claude / codex / agy / opencode) produced it.
  */
 
-export type AgentKind = 'claude' | 'codex' | 'antigravity';
+export type AgentKind = 'claude' | 'codex' | 'antigravity' | 'opencode';
 
-export const AGENTS: AgentKind[] = ['claude', 'codex', 'antigravity'];
+export const AGENTS: AgentKind[] = ['claude', 'codex', 'antigravity', 'opencode'];
 
 /** `${agent}:${nativeId}` — nativeId is the Claude session UUID, the Codex thread id or the Antigravity conversation id. */
 export type ChatId = string;
@@ -439,6 +439,8 @@ export type ClientMessage =
   | { t: 'seen'; chatId: ChatId }
   | { t: 'release'; chatId: ChatId }
   | { t: 'prefs'; prefs: Partial<Prefs> }
+  /** Model / effort picked for a new chat (before sending): remembered at once as this agent's last choice. */
+  | { t: 'pick'; agent: AgentKind; settings: ChatSettings }
   | { t: 'ping' };
 
 export type ServerMessage =

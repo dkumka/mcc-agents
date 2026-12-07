@@ -34,9 +34,9 @@ import { RenameDialog } from '@/components/chat-actions';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { capsCached } from '@/lib/api';
+import { api } from '@/lib/api';
 import { setArchived } from '@/lib/archive';
-import { baseName, canBranch, matchModel, shortPath, terminalCommand } from '@/lib/format';
+import { baseName, canForkWhole, matchModel, shortPath, terminalCommand } from '@/lib/format';
 import { store, useStore } from '@/lib/store';
 import { ui, useUi, type PanelTab } from '@/lib/ui';
 import { cn } from '@/lib/utils';
@@ -47,18 +47,18 @@ import { StatusBar } from './status-bar';
 import { TodoBar } from './todo-bar';
 
 export function useCaps(agent: AgentKind, cwd: string | undefined) {
-  const [caps, setCaps] = useState<AgentCapabilities | null>(null);
+  const [result, setResult] = useState<{ cwd: string; caps: AgentCapabilities } | null>(null);
   useEffect(() => {
     if (!cwd) return;
     let off = false;
-    capsCached(agent, cwd)
-      .then((c) => !off && setCaps(c))
-      .catch(() => !off && setCaps(null));
+    api.caps(agent, cwd)
+      .then((c) => !off && setResult({ cwd, caps: c }))
+      .catch(() => !off && setResult(null));
     return () => {
       off = true;
     };
   }, [agent, cwd]);
-  return caps;
+  return result && result.cwd === cwd && result.caps.agent === agent ? result.caps : null;
 }
 
 function PanelButton({ tab, icon: Icon, label, badge }: { tab: PanelTab; icon: typeof ActivityIcon; label: string; badge?: number }) {
@@ -204,7 +204,7 @@ function Header({ state, caps }: { state: ChatState; caps: AgentCapabilities | n
             <DropdownMenuItem className="py-2.5" disabled={s.status === 'running' || s.status === 'starting' || s.status === 'waiting'} onClick={() => ui.set({ handoff: { chatId: s.id } })}>
               <ArrowRightLeftIcon /> Продолжить в другом агенте…
             </DropdownMenuItem>
-            {canBranch(s.id) && (
+            {canForkWhole(s.id) && (
               <DropdownMenuItem
                 className="py-2.5"
                 disabled={s.status === 'running' || s.status === 'starting' || s.status === 'waiting'}
