@@ -32,6 +32,30 @@ export function ProjectPicker({ value, onChange, projects, onNew }: { value: str
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const custom = q.startsWith('/') || q.startsWith('~') ? expand(q) : '';
+  // own filter, not cmdk's: its fuzzy match compares with the item values (full /home/… paths), so «~/dev/vpns» matched
+  // nothing at all — not even the «this path» item (2026-12-07)
+  const needle = q.trim().toLowerCase();
+  const shown = !needle
+    ? projects
+    : projects.filter((p) => {
+        if (custom && p.path.toLowerCase().startsWith(custom.toLowerCase())) return true;
+        return `${projectLabel(p.path, p.name)} ${p.name} ${p.path} ${shortPath(p.path)}`.toLowerCase().includes(needle);
+      });
+  const exact = !!custom && projects.some((p) => p.path === custom);
+  const newItem = (
+    <CommandGroup>
+      <CommandItem
+        value="new-project"
+        onSelect={() => {
+          setOpen(false);
+          onNew();
+        }}
+        className="py-2.5"
+      >
+        <FolderPlusIcon /> Новый проект…
+      </CommandItem>
+    </CommandGroup>
+  );
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -49,23 +73,12 @@ export function ProjectPicker({ value, onChange, projects, onNew }: { value: str
         // on phones the search field would pop the keyboard over the list
         onOpenAutoFocus={(e) => window.matchMedia('(pointer: coarse)').matches && e.preventDefault()}
       >
-        <Command>
+        <Command shouldFilter={false}>
           <CommandInput value={q} onValueChange={setQ} placeholder="Поиск или путь: ~/dev/…" className="h-11" />
           <CommandList className="max-h-[50vh]">
             <CommandEmpty>Ничего не найдено</CommandEmpty>
-            <CommandGroup>
-              <CommandItem
-                value="new-project"
-                onSelect={() => {
-                  setOpen(false);
-                  onNew();
-                }}
-                className="py-2.5"
-              >
-                <FolderPlusIcon /> Новый проект…
-              </CommandItem>
-            </CommandGroup>
-            {custom && (
+            {!needle && newItem}
+            {custom && !exact && (
               <CommandGroup heading="Папка">
                 <CommandItem
                   value={`custom:${custom}`}
@@ -79,8 +92,9 @@ export function ProjectPicker({ value, onChange, projects, onNew }: { value: str
                 </CommandItem>
               </CommandGroup>
             )}
+            {shown.length > 0 && (
             <CommandGroup heading="Проекты">
-              {projects.map((p) => (
+              {shown.map((p) => (
                 <CommandItem
                   key={p.path}
                   value={`${projectLabel(p.path, p.name)} ${p.path}`}
@@ -100,6 +114,9 @@ export function ProjectPicker({ value, onChange, projects, onNew }: { value: str
                 </CommandItem>
               ))}
             </CommandGroup>
+            )}
+            {/* while searching, what was found comes first: Enter must open the folder, not «Новый проект…» */}
+            {needle && newItem}
           </CommandList>
         </Command>
       </PopoverContent>
