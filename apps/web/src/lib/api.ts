@@ -46,6 +46,8 @@ export const api = {
       rel: o.rel,
     }),
   git: (cwd: string) => get<GitStatus>('git', { cwd }),
+  /** Signed link for the isolated HTML preview (the page's folder, 24 h). */
+  previewLink: (path: string) => get<{ url: string; expires: number }>('preview-link', { path }),
   uploads: () => get<{ dir: string; files: number; bytes: number }>('uploads'),
   voice: () => get<{ records: VoiceRecord[]; bytes: number; dir: string }>('voice'),
   output: (chatId: string, itemId: string) => get<{ output: string }>('output', { chatId, itemId }),

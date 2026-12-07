@@ -3,7 +3,8 @@
 import type { ChatItem } from '@mcc-agents/protocol';
 import { defaultUrlTransform } from 'react-markdown';
 
-export type FileKind = 'image' | 'pdf' | 'video' | 'audio' | 'text' | 'office' | 'other';
+/** `html`: shown as a page (isolated preview), with «Код» to see the source. */
+export type FileKind = 'image' | 'pdf' | 'video' | 'audio' | 'html' | 'text' | 'office' | 'other';
 
 const EXT: Record<string, FileKind> = {};
 for (const e of ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', 'svg', 'heic', 'heif']) EXT[e] = 'image';
@@ -13,6 +14,8 @@ for (const e of ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp
 for (const e of ['zip', 'gz', 'tgz', 'tar', '7z', 'rar', 'bz2', 'xz', 'dmg', 'exe', 'bin', 'so', 'o', 'class', 'jar', 'woff', 'woff2', 'ttf', 'otf', 'sqlite', 'db', 'psd', 'sketch', 'fig'])
   EXT[e] = 'other';
 EXT.pdf = 'pdf';
+EXT.html = 'html';
+EXT.htm = 'html';
 
 export function extOf(name: string): string {
   const m = name.toLowerCase().match(/\.([a-z0-9]{1,8})$/);

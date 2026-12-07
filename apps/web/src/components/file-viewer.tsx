@@ -2,8 +2,13 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
+  CodeIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   EyeIcon,
+  MonitorIcon,
+  RefreshCwIcon,
+  SmartphoneIcon,
   FileArchiveIcon,
   FileIcon,
   FileSpreadsheetIcon,
@@ -300,6 +305,94 @@ function Body({ f, name, kind, size, shareable, onBinary }: { f: ViewerFile; nam
   );
 }
 
+const seg = 'inline-flex h-10 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors';
+
+/**
+ * An .html file: the page itself («Просмотр», default) or its source («Код»). The page runs with its scripts in an
+ * isolated frame — sandbox without allow-same-origin here, and the same `sandbox` CSP from the server — so it cannot
+ * reach the API, cookies or this page. Its CSS/JS/images come by a signed link to its own folder (preview.ts in agentd).
+ */
+function HtmlBody(props: { f: ViewerFile; name: string; size?: number; shareable: boolean; onBinary: () => void }) {
+  const { f } = props;
+  const [mode, setMode] = useState<'view' | 'code'>('view');
+  const [phone, setPhone] = useState(false);
+  const [link, setLink] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [nonce, setNonce] = useState(0);
+
+  useEffect(() => {
+    let off = false;
+    api
+      .previewLink(f.path)
+      .then((r) => !off && setLink(r.url))
+      .catch((e: Error) => !off && setErr(e.message));
+    return () => {
+      off = true;
+    };
+  }, [f.path]);
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
+        <div className="flex rounded-lg bg-muted p-0.5">
+          <button type="button" className={cn(seg, mode === 'view' ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground')} onClick={() => setMode('view')}>
+            <EyeIcon className="size-3.5" /> Просмотр
+          </button>
+          <button type="button" className={cn(seg, mode === 'code' ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground')} onClick={() => setMode('code')}>
+            <CodeIcon className="size-3.5" /> Код
+          </button>
+        </div>
+        {mode === 'view' && (
+          <>
+            <div className="ml-1 hidden rounded-lg bg-muted p-0.5 sm:flex">
+              <button type="button" title="Ширина компьютера" className={cn(seg, 'px-2', !phone ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground')} onClick={() => setPhone(false)}>
+                <MonitorIcon className="size-3.5" />
+              </button>
+              <button type="button" title="Ширина телефона (390 px)" className={cn(seg, 'px-2', phone ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground')} onClick={() => setPhone(true)}>
+                <SmartphoneIcon className="size-3.5" />
+              </button>
+            </div>
+            <div className="flex-1" />
+            <Button variant="ghost" size="icon" className="size-10" title="Обновить" aria-label="Обновить" onClick={() => setNonce((n) => n + 1)} disabled={!link}>
+              <RefreshCwIcon className="size-4" />
+            </Button>
+            <Button asChild variant="ghost" size="icon" className="size-10" title="Открыть в новой вкладке" aria-label="Открыть в новой вкладке">
+              <a href={link ?? undefined} target="_blank" rel="noopener noreferrer" aria-disabled={!link}>
+                <ExternalLinkIcon className="size-4" />
+              </a>
+            </Button>
+          </>
+        )}
+      </div>
+      <div className="min-h-0 flex-1">
+        {mode === 'code' ? (
+          <Body {...props} kind="text" />
+        ) : err ? (
+          <Center>
+            <TriangleAlertIcon className="size-8 text-muted-foreground" />
+            <div className="text-sm text-muted-foreground">{err}</div>
+          </Center>
+        ) : !link ? (
+          <Center>
+            <Loader2Icon className="size-6 animate-spin text-muted-foreground" />
+          </Center>
+        ) : (
+          <div className={cn('h-full', phone && 'flex justify-center overflow-auto bg-muted/40 py-3')}>
+            <iframe
+              key={nonce}
+              src={link}
+              title={props.name}
+              sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+              referrerPolicy="no-referrer"
+              className={cn('border-0 bg-white', phone ? 'h-full w-[390px] max-w-full rounded-lg shadow' : 'size-full')}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Center({ children }: { children: React.ReactNode }) {
   return <div className="flex h-full flex-col items-center justify-center-safe gap-3 overflow-auto p-6 text-center">{children}</div>;
 }
@@ -390,6 +483,8 @@ function Viewer({ f }: { f: ViewerFile }) {
           <Center><Loader2Icon className="size-6 animate-spin text-muted-foreground" /></Center>
         ) : !ok ? (
           <LocateProblem f={f} loc={loc} />
+        ) : kind === 'html' ? (
+          <HtmlBody key={f.path} f={f} name={name} size={size} shareable={shareable} onBinary={onBinary} />
         ) : (
           <Body key={kind} f={f} name={name} kind={kind} size={size} shareable={shareable} onBinary={onBinary} />
         )}

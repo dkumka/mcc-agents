@@ -8,6 +8,7 @@ import { HttpError, gitStatus, listDir, readFile, searchFiles, tailFile } from '
 import type { Client, Hub } from './hub.ts';
 import { logger } from './log.ts';
 import { locate } from './locate.ts';
+import { previewLink, servePreview } from './preview.ts';
 import { serveRaw } from './raw.ts';
 import { handleUpload, uploadsStats } from './uploads.ts';
 import { handleVoicePost, listVoice } from './voice.ts';
@@ -26,7 +27,10 @@ async function api(hub: Hub, req: http.IncomingMessage, res: http.ServerResponse
   const url = new URL(req.url ?? '/', 'http://x');
   const q = url.searchParams;
   try {
-    if (req.method !== 'GET' && !(req.method === 'HEAD' && url.pathname === '/api/raw')) throw new HttpError(405, 'GET only');
+    const head = req.method === 'HEAD' && (url.pathname === '/api/raw' || url.pathname.startsWith('/api/preview/'));
+    if (req.method !== 'GET' && !head) throw new HttpError(405, 'GET only');
+    // HTML preview: isolated page, its files by a signed link (no login in nginx for this path — see preview.ts)
+    if (url.pathname.startsWith('/api/preview/')) return servePreview(req, res, url.pathname);
     switch (url.pathname) {
       case '/api/health':
         return json(res, 200, { ok: true, version: config.version, ...hub.status() });
@@ -62,6 +66,8 @@ async function api(hub: Hub, req: http.IncomingMessage, res: http.ServerResponse
         }));
       case '/api/raw':
         return await serveRaw(req, res, q);
+      case '/api/preview-link':
+        return json(res, 200, previewLink(q));
       case '/api/uploads':
         return json(res, 200, uploadsStats());
       case '/api/voice':
