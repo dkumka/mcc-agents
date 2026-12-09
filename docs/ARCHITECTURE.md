@@ -426,8 +426,9 @@ ProjectPicker ищет по отображаемому имени, полном�
 статус, diff, `parentId` для субагентов), `notice`. Плюс live-состояние чата: `approvals`, `usage`, `tasks`, `todos`,
 `settings`, `live`, `busyElsewhere`, `error`.
 
-WebSocket `/ws`: клиент → `subscribe/unsubscribe/visible/create/send/interrupt/decide/settings/stopTask/meta/seen/release`;
-сервер → `chats/chat/chatRemoved/limits/snapshot/item/delta/state/created/error`.
+WebSocket `/ws`: клиент → `subscribe/unsubscribe/visible/create/send/interrupt/decide/settings/stopTask/meta/seen/release/prefs/pick`;
+сервер → `chats/chat/chatRemoved/limits/prefs/snapshot/item/delta/state/created/deleted/error`.
+Сообщение `create` принимает необязательные `title` (сохраняется в `meta.title` и перекрывает автоназвания CLI, в том числе в уведомлениях Telegram), `pinned` и `taskStage`; значения по умолчанию для режима «Код» (`newChatPinned`, `newChatInProgress`) хранятся в серверных `prefs`.
 
 HTTP `/api`: `POST upload` (вложения), `raw?path` (отдача файлов), `uploads` (объём вложений), `health`, `projects`, `caps?agent&cwd`, `files?cwd&q`, `ls?path`, `file?path`, `git?cwd`,
 `output?chatId&itemId` (полный вывод усечённого инструмента), `task-output?chatId&taskId`. Пути — только внутри `$HOME` и `/tmp`.
@@ -442,7 +443,7 @@ HTTP `/api`: `POST upload` (вложения), `raw?path` (отдача файл
   `ChatActions` в режиме `sheet` — нижняя шторка с полным названием. Действия меню и шторки — один список `chatActionList`.
 - `components/chat/*` — `chat-view` (шапка, баннеры), `message-list` (автопрокрутка, дерево субагентов), `items` (карточки
   инструментов), `approval-panel`, `composer` (`/` команды, `@` файлы, картинки, модель/усилие/режим, Esc — стоп),
-  `todo-bar`, `status-bar` (контекст, лимиты, фоновые задачи), `new-chat`.
+  `todo-bar`, `status-bar` (контекст, лимиты, фоновые задачи), `new-chat` (выбор агента, проекта, необязательное название и начальные отметки «Закрепить» / «В работе»).
 - `components/panel/side-panel.tsx` — изменения git, файлы, фоновые задачи (вывод обновляется раз в 2 с).
 - `hooks/use-app-viewport.ts` — высота приложения = visualViewport (iOS: поле ввода над клавиатурой).
 - `lib/native.ts` — мост с приложением для Android (см. «Приложение для Android»); без приложения ничего не делает.

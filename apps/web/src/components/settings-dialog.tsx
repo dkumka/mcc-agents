@@ -269,6 +269,22 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
               </div>
             </section>
 
+            <section className="space-y-2">
+              <h3 className="text-sm font-medium">Новые чаты</h3>
+              <Check
+                checked={prefs?.newChatPinned ?? true}
+                onChange={(v) => store.setPrefs({ newChatPinned: v })}
+                title="Закреплять по умолчанию"
+                hint="В режиме «Код» галочка «Закрепить» включена сразу — новый чат виден вверху списка. Для конкретного чата её можно снять перед отправкой."
+              />
+              <Check
+                checked={prefs?.newChatInProgress ?? true}
+                onChange={(v) => store.setPrefs({ newChatInProgress: v })}
+                title="Статус «В работе» по умолчанию"
+                hint="В режиме «Код» новому чату сразу ставится статус «В работе». Для конкретного чата его можно снять перед отправкой."
+              />
+            </section>
+
             {native && (
               <section className="space-y-2">
                 <h3 className="text-sm font-medium">Вибрация</h3>

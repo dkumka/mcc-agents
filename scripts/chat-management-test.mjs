@@ -58,7 +58,61 @@ try {
   assert.deepEqual(removed, ['codex:two']);
   assert.equal(hub.peek('codex:two'), undefined);
   assert.equal(fs.readFileSync(path.join(cwd, 'keep.txt'), 'utf8'), 'repository data');
-  console.log('PASS: legacy metadata, independent chat/project archive, typed confirmation, busy protection, persistent deletion, repository preservation');
+
+  // New-chat options: custom title (preserved over CLI auto-titles), initial pin, taskStage, and default prefs.
+  assert.equal(store.prefs().newChatPinned, true);
+  assert.equal(store.prefs().newChatInProgress, true);
+  await hub.handle(client, { t: 'prefs', prefs: { newChatPinned: false, newChatInProgress: false } });
+  flushStore();
+  loadStore();
+  assert.equal(store.prefs().newChatPinned, false);
+  assert.equal(store.prefs().newChatInProgress, false);
+
+  let nextId = 0;
+  hub.adapters.codex.prepare = async () => `new-${++nextId}`;
+  hub.adapters.codex.send = async () => {};
+  await hub.handle(client, {
+    t: 'create',
+    reqId: 'c1',
+    agent: 'codex',
+    cwd,
+    settings: {},
+    message: { text: 'First prompt text' },
+    title: '  Моя задача  ',
+    pinned: true,
+    taskStage: 'in-progress',
+  });
+  let created = hub.summaries().find((c) => c.id === 'codex:new-1');
+  assert.equal(created.title, 'Моя задача');
+  assert.equal(created.pinned, true);
+  assert.equal(created.taskStage, 'in-progress');
+  // CLI auto-title from refresh must not override the user-supplied title.
+  summaries.push({ id: 'codex:new-1', nativeId: 'new-1', agent: 'codex', cwd, title: 'Auto generated title', createdAt: 1, updatedAt: 9999999999999, status: 'idle', origin: 'web' });
+  await hub.refresh();
+  assert.equal(hub.summaries().find((c) => c.id === 'codex:new-1').title, 'Моя задача');
+
+  // Without a custom title, the first prompt line is used and CLI auto-titles still apply.
+  await hub.handle(client, {
+    t: 'create',
+    reqId: 'c2',
+    agent: 'codex',
+    cwd,
+    settings: {},
+    message: { text: 'Auto titled prompt' },
+    title: '   ',
+  });
+  created = hub.summaries().find((c) => c.id === 'codex:new-2');
+  assert.equal(created.title, 'Auto titled prompt');
+  assert.equal(created.pinned, false);
+  assert.equal(created.taskStage, undefined);
+  summaries.push({ id: 'codex:new-2', nativeId: 'new-2', agent: 'codex', cwd, title: 'CLI title', createdAt: 1, updatedAt: 9999999999999, status: 'idle', origin: 'web' });
+  await hub.refresh();
+  assert.equal(hub.summaries().find((c) => c.id === 'codex:new-2').title, 'CLI title');
+
+  await assert.rejects(
+    hub.handle(client, { t: 'create', reqId: 'c3', agent: 'codex', cwd, settings: {}, message: { text: 'bad' }, taskStage: 'invalid' }),
+  );
+  console.log('PASS: legacy metadata, independent chat/project archive, typed confirmation, busy protection, persistent deletion, repository preservation, new-chat options & prefs');
 } finally {
   flushStore();
   // Let the summary batching timer finish before cleaning the isolated test state.

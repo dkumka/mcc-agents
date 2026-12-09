@@ -118,7 +118,7 @@ export class TgApprovals {
     const parts: string[] = [];
     const head = a.kind === 'question' ? 'задаёт вопрос' : a.kind === 'plan' ? 'предлагает план' : 'просит разрешения';
     parts.push(`✋ <b>${AGENT[s.agent] ?? s.agent}</b> ${head}`);
-    parts.push(`💬 <i>${h(trim(s.title, 120))}</i>`);
+    parts.push(`💬 <i>${h(trim(store.meta(chat.id).title || s.title, 120))}</i>`);
     if (isChatDir(s.cwd)) parts.push('💭 беседа');
     else parts.push(`📁 ${h(path.basename(s.cwd) || s.cwd)} <code>${h(s.cwd.replace(config.home, '~'))}</code>`);
     parts.push('');

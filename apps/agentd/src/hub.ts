@@ -295,12 +295,13 @@ export class Hub implements ChatSink {
   }
 
   private notify(chat: Chat, what: string, force = false) {
+    const title = this.decorate(chat.summary).title;
     if (!config.notify) {
       // no external `notify` here (AGENTD_NOTIFY=0): an asked-for «Готово» goes through our own Telegram bot
       if (force && this.tg.ready) {
         log.info(`notify ${chat.id} via telegram: ${what}`);
         const url = `${config.publicUrl}/?chat=${encodeURIComponent(chat.id)}`;
-        void this.tg.send(`${escapeHtml(what)}\n${AGENT_LABEL[chat.agent]} · ${escapeHtml(chat.summary.title.slice(0, 100))}`, [[{ text: 'Открыть чат', url }]]);
+        void this.tg.send(`${escapeHtml(what)}\n${AGENT_LABEL[chat.agent]} · ${escapeHtml(title.slice(0, 100))}`, [[{ text: 'Открыть чат', url }]]);
       }
       return;
     }
@@ -308,7 +309,7 @@ export class Hub implements ChatSink {
     if (!force && Date.now() - last < 20_000) return;
     this.lastNotify.set(chat.id, Date.now());
     log.info(`notify ${chat.id}: ${what}`);
-    const text = `${what}\n${AGENT_LABEL[chat.agent]} · ${chat.summary.title.slice(0, 100)}\n${config.publicUrl}/?chat=${encodeURIComponent(chat.id)}`;
+    const text = `${what}\n${AGENT_LABEL[chat.agent]} · ${title.slice(0, 100)}\n${config.publicUrl}/?chat=${encodeURIComponent(chat.id)}`;
     try {
       const p = spawn(config.notifyBin, [text], { stdio: 'ignore' });
       p.on('error', (e) => log.warn('notify failed', e));
@@ -388,14 +389,15 @@ export class Hub implements ChatSink {
     const id = `${o.agent}:${nativeId}`;
     const now = Date.now();
     const firstLine = o.message.text.trim().split('\n')[0] || 'Новый чат';
+    const customTitle = o.title?.trim().slice(0, 140) || undefined;
     const chat = new Chat(
-      { id, agent: o.agent, nativeId, cwd: o.cwd, title: (o.title ?? firstLine).slice(0, 100), createdAt: now, updatedAt: now, status: 'starting', origin: 'web', model: settings.model },
+      { id, agent: o.agent, nativeId, cwd: o.cwd, title: customTitle ?? firstLine.slice(0, 100), createdAt: now, updatedAt: now, status: 'starting', origin: 'web', model: settings.model },
       this,
     );
     chat.loaded = true;
     chat.state.settings = settings;
     this.chats.set(id, chat);
-    store.setMeta(id, { web: true, settings, lastSeen: now, ...(o.title ? { title: o.title } : {}), ...o.meta });
+    store.setMeta(id, { web: true, settings, lastSeen: now, ...(customTitle ? { title: customTitle } : {}), ...o.meta });
     store.setLastSettings(o.agent, settings);
     client.subs.add(id);
     client.visible = id;
@@ -445,7 +447,14 @@ export class Hub implements ChatSink {
         if (msg.mode === 'chat') msg.cwd = newChatDir();
         else if (!msg.cwd || !fs.existsSync(msg.cwd)) throw new Error(`папка не найдена: ${msg.cwd}`);
         if (store.project(msg.cwd).deleted || store.project(msg.cwd).archived) store.setProject(msg.cwd, { deleted: false, archived: false });
-        await this.startChat(client, { reqId: msg.reqId, agent: msg.agent, cwd: msg.cwd, settings: msg.settings, message: msg.message });
+        const title = typeof msg.title === 'string' ? msg.title.trim().slice(0, 140) || undefined : undefined;
+        if (msg.taskStage !== undefined && msg.taskStage !== 'in-progress' && msg.taskStage !== 'done') {
+          throw new Error('Неизвестный статус задачи');
+        }
+        const meta: Partial<ChatMeta> = {};
+        if (msg.pinned) meta.pinned = true;
+        if (msg.taskStage) meta.taskStage = msg.taskStage;
+        await this.startChat(client, { reqId: msg.reqId, agent: msg.agent, cwd: msg.cwd, settings: msg.settings, message: msg.message, title, meta });
         return;
       }
       case 'handoff': {
@@ -585,6 +594,8 @@ export class Hub implements ChatSink {
           if (!CLEANUP_MODELS.some((v) => v.id === p.voiceCleanupModel)) throw new Error('неизвестная модель для исправления текста');
           store.setPrefs({ voiceCleanupModel: p.voiceCleanupModel });
         }
+        if (p.newChatPinned !== undefined) store.setPrefs({ newChatPinned: !!p.newChatPinned });
+        if (p.newChatInProgress !== undefined) store.setPrefs({ newChatInProgress: !!p.newChatInProgress });
         this.broadcast({ t: 'prefs', prefs: this.prefsState() });
         return;
       }

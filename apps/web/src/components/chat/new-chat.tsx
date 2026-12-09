@@ -2,12 +2,13 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { CheckIcon, ChevronsUpDownIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, GitBranchIcon } from 'lucide-react';
+import { CheckIcon, ChevronsUpDownIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, GitBranchIcon, PinIcon } from 'lucide-react';
 import { NewProjectDialog } from '@/components/new-project-dialog';
-import { AGENTS, type AgentCapabilities, type AgentKind, type ChatMode, type ChatSettings, type ProjectInfo, type SendPayload } from '@mcc-agents/protocol';
+import { AGENTS, type AgentCapabilities, type AgentKind, type ChatMode, type ChatSettings, type ProjectInfo, type SendPayload, type TaskStage } from '@mcc-agents/protocol';
 import { AGENT_NAME, AgentMark } from '@/components/agent-badge';
 import { Button } from '@/components/ui/button';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
+import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -176,10 +177,80 @@ function greeting(): string {
   return h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер';
 }
 
+function NewChatOptions({
+  title,
+  onTitle,
+  pinned,
+  onPinned,
+  inProgress,
+  onInProgress,
+  stacked,
+  placeholder = 'Название задачи (необязательно)',
+}: {
+  title: string;
+  onTitle: (v: string) => void;
+  pinned: boolean;
+  onPinned: (v: boolean) => void;
+  inProgress: boolean;
+  onInProgress: (v: boolean) => void;
+  stacked?: boolean;
+  placeholder?: string;
+}) {
+  return (
+    <div className={cn('flex flex-col gap-2', !stacked && 'sm:flex-row sm:items-center')}>
+      <Input
+        value={title}
+        onChange={(e) => onTitle(e.target.value)}
+        placeholder={placeholder}
+        aria-label="Название чата"
+        maxLength={140}
+        autoComplete="off"
+        enterKeyHint="next"
+        className={cn('h-11 px-3', !stacked && 'sm:flex-1')}
+      />
+      <div className={cn('grid grid-cols-2 gap-2', !stacked && 'sm:flex sm:shrink-0')}>
+        <button
+          type="button"
+          aria-pressed={pinned}
+          onClick={() => onPinned(!pinned)}
+          className={cn(
+            'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:h-11',
+            pinned
+              ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:border-amber-400/35 dark:bg-amber-400/10 dark:text-amber-300'
+              : 'border-input bg-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground dark:bg-input/30',
+          )}
+        >
+          <PinIcon className={cn('size-3.5 shrink-0', pinned && 'fill-current')} />
+          <span>Закрепить</span>
+          {pinned && <CheckIcon className="size-3.5 shrink-0" />}
+        </button>
+        <button
+          type="button"
+          aria-pressed={inProgress}
+          onClick={() => onInProgress(!inProgress)}
+          className={cn(
+            'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:h-11',
+            inProgress
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-400/10 dark:text-emerald-300'
+              : 'border-input bg-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground dark:bg-input/30',
+          )}
+        >
+          <span className={cn('size-2 shrink-0 rounded-full', inProgress ? 'bg-emerald-600 dark:bg-emerald-400' : 'border border-current')} />
+          <span>В работе</span>
+          {inProgress && <CheckIcon className="size-3.5 shrink-0" />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** "Чат" mode: no project, a fresh folder per conversation is made by the server. */
 function NewConversation({ initialAgent, draft }: { initialAgent?: AgentKind; draft?: string }) {
   const [agent, setAgent] = useState<AgentKind>(initialAgent ?? 'claude');
   const [settings, setSettings] = useState<ChatSettings>({});
+  const [title, setTitle] = useState('');
+  const [pinned, setPinned] = useState(false);
+  const [inProgress, setInProgress] = useState(false);
   const [sending, setSending] = useState(false);
   const isMobile = useIsMobile();
   const caps = useCaps(agent, HOME);
@@ -194,7 +265,8 @@ function NewConversation({ initialAgent, draft }: { initialAgent?: AgentKind; dr
     try {
       const clean = Object.fromEntries(Object.entries(settings).filter(([, v]) => v)) as ChatSettings;
       if (agent === 'claude' && clean.model === 'default') delete clean.model;
-      const id = await store.create(agent, '', clean, p, 'chat');
+      const taskStage: TaskStage | undefined = inProgress ? 'in-progress' : undefined;
+      const id = await store.create(agent, '', clean, p, 'chat', { title, pinned, taskStage });
       store.navigate({ kind: 'chat', chatId: id }, { replace: true });
     } catch (e) {
       toast.error((e as Error).message);
@@ -236,8 +308,18 @@ function NewConversation({ initialAgent, draft }: { initialAgent?: AgentKind; dr
             <h2 className="font-serif text-2xl tracking-tight md:text-3xl">{hello}! Чем помочь?</h2>
             <p className="text-sm text-muted-foreground">Вопросы, советы, документы, расчёты — без проекта. Поиск в интернете включён.</p>
           </div>
-          <div className="mx-auto w-full max-w-md px-4">
+          <div className="mx-auto w-full max-w-md space-y-2 px-4">
             <AgentCards agent={agent} onChange={setAgent} compact />
+            <NewChatOptions
+              title={title}
+              onTitle={setTitle}
+              pinned={pinned}
+              onPinned={setPinned}
+              inProgress={inProgress}
+              onInProgress={setInProgress}
+              stacked
+              placeholder="Название беседы (необязательно)"
+            />
             {caps && !caps.available && <div className="mt-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">{AGENT_NAME[agent]} недоступен: {caps.error}</div>}
           </div>
           {!isMobile && composer}
@@ -254,6 +336,7 @@ function NewConversation({ initialAgent, draft }: { initialAgent?: AgentKind; dr
 }
 
 function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: string; initialAgent?: AgentKind; draft?: string }) {
+  const prefs = useStore((s) => s.prefs);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [newProject, setNewProject] = useState(false);
   const [cwd, setCwd] = useState(initialCwd ?? '');
@@ -261,8 +344,13 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
   // highlighted card (Claude) while the composer already says «Antigravity»
   const [agent, setAgent] = useState<AgentKind>(initialAgent ?? 'claude');
   const [settings, setSettings] = useState<ChatSettings>({});
+  const [title, setTitle] = useState('');
+  const [pinnedOverride, setPinnedOverride] = useState<boolean | null>(null);
+  const [inProgressOverride, setInProgressOverride] = useState<boolean | null>(null);
   const [sending, setSending] = useState(false);
   const caps = useCaps(agent, cwd || HOME);
+  const pinned = pinnedOverride ?? prefs?.newChatPinned ?? true;
+  const inProgress = inProgressOverride ?? prefs?.newChatInProgress ?? true;
 
   useEffect(() => {
     api
@@ -302,7 +390,8 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
       if (agent === 'claude' && clean.model === 'default') delete clean.model;
       localStorage.setItem('lastAgent', agent);
       localStorage.setItem('lastCwd', cwd);
-      const id = await store.create(agent, cwd, clean, p);
+      const taskStage: TaskStage | undefined = inProgress ? 'in-progress' : undefined;
+      const id = await store.create(agent, cwd, clean, p, 'code', { title, pinned, taskStage });
       store.navigate({ kind: 'chat', chatId: id }, { replace: true });
     } catch (e) {
       toast.error((e as Error).message);
@@ -329,6 +418,14 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
           <div className="space-y-2">
             <AgentCards agent={agent} onChange={setAgent} />
             <ProjectPicker value={cwd} onChange={setCwd} projects={projects} onNew={() => setNewProject(true)} />
+            <NewChatOptions
+              title={title}
+              onTitle={setTitle}
+              pinned={pinned}
+              onPinned={setPinnedOverride}
+              inProgress={inProgress}
+              onInProgress={setInProgressOverride}
+            />
             <NewProjectDialog
               open={newProject}
               onOpenChange={setNewProject}

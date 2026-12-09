@@ -339,6 +339,10 @@ export interface Prefs {
   voiceCleanupModel: string;
   /** Also translate the dictation into English. */
   voiceTranslate: boolean;
+  /** Pin new project («Код») chats by default (can still be toggled per chat on the new-chat screen). */
+  newChatPinned: boolean;
+  /** Mark new project («Код») chats as «В работе» by default (can still be toggled per chat). */
+  newChatInProgress: boolean;
 }
 
 export interface PrefsState extends Prefs {
@@ -418,6 +422,12 @@ export type ClientMessage =
       mode?: ChatMode;
       settings: ChatSettings;
       message: SendPayload;
+      /** Custom title set before sending: saved in metadata and overrides CLI auto-titles. */
+      title?: string;
+      /** Pin the new chat right away. */
+      pinned?: boolean;
+      /** Initial task stage for the new chat. */
+      taskStage?: TaskStage;
     }
   /**
    * Branch the dialogue (files are not touched). `beforeItemId` — a user message: the branch keeps everything before it

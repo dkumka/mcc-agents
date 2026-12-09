@@ -17,6 +17,7 @@ import type {
   PrefsState,
   SendPayload,
   ServerMessage,
+  TaskStage,
 } from '@mcc-agents/protocol';
 
 export type Route = { kind: 'chat'; chatId: string } | { kind: 'new'; cwd?: string; agent?: AgentKind; mode?: ChatMode; draft?: string } | { kind: 'home' };
@@ -434,10 +435,32 @@ class Store {
     }
   }
 
-  create(agent: AgentKind, cwd: string, settings: ChatSettings, message: SendPayload, mode: ChatMode = 'code'): Promise<string> {
+  create(
+    agent: AgentKind,
+    cwd: string,
+    settings: ChatSettings,
+    message: SendPayload,
+    mode: ChatMode = 'code',
+    opts?: { title?: string; pinned?: boolean; taskStage?: TaskStage },
+  ): Promise<string> {
     const reqId = Math.random().toString(36).slice(2);
+    const title = opts?.title?.trim() || undefined;
     return new Promise((resolve, reject) => {
-      if (!this.send({ t: 'create', reqId, agent, cwd, settings, message, mode })) return reject(new Error('Нет соединения с сервером'));
+      if (
+        !this.send({
+          t: 'create',
+          reqId,
+          agent,
+          cwd,
+          settings,
+          message,
+          mode,
+          ...(title ? { title } : {}),
+          ...(opts?.pinned ? { pinned: true } : {}),
+          ...(opts?.taskStage ? { taskStage: opts.taskStage } : {}),
+        })
+      )
+        return reject(new Error('Нет соединения с сервером'));
       const timer = setTimeout(() => {
         this.waitingCreate.delete(reqId);
         reject(new Error('Сервер не ответил'));
