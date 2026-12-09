@@ -49,7 +49,10 @@ async function api(hub: Hub, req: http.IncomingMessage, res: http.ServerResponse
     const head = req.method === 'HEAD' && (url.pathname === '/api/raw' || url.pathname.startsWith('/api/preview/'));
     if (req.method !== 'GET' && !head) throw new HttpError(405, 'GET only');
     // HTML preview: isolated page, its files by a signed link (no login in nginx for this path — see preview.ts)
-    if (url.pathname.startsWith('/api/preview/')) return servePreview(req, res, url.pathname);
+    if (req.url?.startsWith('/api/preview/')) {
+      if (!url.pathname.startsWith('/api/preview/')) throw new HttpError(404, 'not found');
+      return servePreview(req, res, url.pathname);
+    }
     switch (url.pathname) {
       case '/api/health':
         return json(res, 200, { ok: true, version: config.version, ...hub.status() });
