@@ -11,6 +11,8 @@ import { ui } from '@/lib/ui';
 import { cn } from '@/lib/utils';
 
 export const AGY_TERMINAL_URL = 'https://ssh.mcc.klemid.ru/agy';
+/** Persistent tmux session `mcc` in the browser terminal (ttyd behind the shared MCC login). */
+export const TERMINAL_URL = 'https://ssh.mcc.klemid.ru/';
 
 export function levelClass(p: number) {
   return p >= 95 ? 'text-destructive' : p >= 80 ? 'text-warning' : '';

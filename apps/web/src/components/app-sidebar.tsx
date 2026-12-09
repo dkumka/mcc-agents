@@ -1,11 +1,11 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { ArchiveIcon, ArrowRightLeftIcon, CheckIcon, ChevronRightIcon, CodeXmlIcon, FolderPlusIcon, GitBranchIcon, MessageCircleIcon, MoonIcon, PinIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, SunIcon, WifiOffIcon, XIcon } from 'lucide-react';
+import { ArchiveIcon, ArrowRightLeftIcon, CheckIcon, ChevronRightIcon, CodeXmlIcon, FolderPlusIcon, GitBranchIcon, MessageCircleIcon, MoonIcon, PinIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, SunIcon, TerminalIcon, WifiOffIcon, XIcon } from 'lucide-react';
 import { AGENTS, type ChatMode, type ChatSummary } from '@mcc-agents/protocol';
 import { ChatActions, ProjectActions } from '@/components/chat-actions';
 import { AGENT_NAME, AgentMark, StatusDot } from '@/components/agent-badge';
-import { LimitsInline } from '@/components/chat/status-bar';
+import { LimitsInline, TERMINAL_URL } from '@/components/chat/status-bar';
 import { NewProjectDialog } from '@/components/new-project-dialog';
 import { ResizeHandle } from '@/components/resize-handle';
 import { SettingsDialog } from '@/components/settings-dialog';
@@ -424,17 +424,37 @@ export function AppSidebar() {
             );
           })}
         </div>
-        <div className="flex items-center gap-1">
-          <a href="https://mcc.klemid.ru" className="flex-1 truncate px-1 text-[11px] text-muted-foreground hover:text-foreground">
-            mcc.klemid.ru
-          </a>
-          <Button variant="ghost" size="icon" className="size-8" onClick={() => window.location.reload()} aria-label="Обновить" title="Обновить">
-            <RefreshCwIcon className="size-4" />
-          </Button>
-          <ThemeSwitch />
-          <Button variant="ghost" size="icon" className="size-8" onClick={() => setSettings(true)} aria-label="Настройки" title="Настройки">
-            <SettingsIcon className="size-4" />
-          </Button>
+        {/* links and buttons share a row when the sidebar is wide enough (phone, widened sidebar), otherwise links wrap above */}
+        <div className="flex flex-wrap items-center gap-x-1">
+          <div className="flex min-w-0 items-center gap-1">
+            <a
+              href="https://mcc.klemid.ru"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-10 min-w-0 items-center rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground md:min-h-8"
+            >
+              <span className="truncate">mcc.klemid.ru</span>
+            </a>
+            <a
+              href={TERMINAL_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-10 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground md:min-h-8"
+              title="Терминал сервера (tmux) в новой вкладке"
+            >
+              <TerminalIcon className="size-3.5" />
+              Терминал
+            </a>
+          </div>
+          <div className="ml-auto flex items-center gap-1">
+            <Button variant="ghost" size="icon" className="size-8" onClick={() => window.location.reload()} aria-label="Обновить" title="Обновить">
+              <RefreshCwIcon className="size-4" />
+            </Button>
+            <ThemeSwitch />
+            <Button variant="ghost" size="icon" className="size-8" onClick={() => setSettings(true)} aria-label="Настройки" title="Настройки">
+              <SettingsIcon className="size-4" />
+            </Button>
+          </div>
         </div>
       </SidebarFooter>
       <ResizeHandle side="right" cssVar="--sidebar-w" cookie="mcc_sidebar_w" min={220} max={() => 480} />
