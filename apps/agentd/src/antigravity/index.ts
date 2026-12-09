@@ -1,12 +1,15 @@
 import { AGENT_INSTRUCTIONS } from '../task-prompt.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import type { AgentCapabilities, ChatSettings, LimitWindow, ModelInfo, PermissionModeInfo } from '@mcc-agents/protocol';
 import type { Hub } from '../hub.ts';
 import type { Chat } from '../chat.ts';
 import { config } from '../config.ts';
 import { AcpAdapter, type Json, type Sess } from '../acp/adapter.ts';
 import { AcpServer } from '../acp/server.ts';
+import { store } from '../store.ts';
+import { AGY_ROOT, purgeAgy } from './purge.ts';
 
 /** Extract a clean human-readable message from a failed `agy -p "/usage" --output-format json` run. */
 export function parseUsageError(err: Error | null, stdout = '', stderr = ''): string {
@@ -110,8 +113,74 @@ export class AntigravityAdapter extends AcpAdapter {
 
   constructor(hub: Hub) {
     super(hub, 'antigravity');
+    // agy: cancelling (or closing) a session stops its background tasks (its own log: kill_background_tasks=true)
+    this.cancelKillsBackground = true;
     this.modes = STATIC_MODES.map((m) => modeInfo(m));
     this.wire();
+    // deleted conversations' summaries (see purge.ts) go for good while no agy acp of ours runs: at start (before the first
+    // spawn) and each time the process has exited (before it comes back)
+    this.purgePending();
+    this.acp.on('exit', () => this.purgePending());
+    // the running process keeps writing them back: restart it once Antigravity is quiet (nothing running, no background
+    // tasks, no questions, a minute without events). Chats reload their session by themselves (hubLoad).
+    setInterval(() => {
+      if (!store.agyPurge().length || !this.acp.ready || !this.quiet()) return;
+      this.log.info(`restarting agy acp: summary rows of ${store.agyPurge().length} deleted conversation(s) to purge`);
+      this.acp.recycle();
+    }, 60_000).unref();
+  }
+
+  // ------------------------------------------------------------ delete
+
+  private purgePending() {
+    const ids = store.agyPurge();
+    if (!ids.length) return;
+    const n = purgeAgy(ids);
+    this.log.info(`summaries of ${ids.length} deleted conversation(s) purged (${n} record(s))`);
+    store.setAgyPurge([]);
+  }
+
+  private quiet(): boolean {
+    for (const st of this.sessions.values()) if (st.inflight || Date.now() - st.lastEventAt < 60_000) return false;
+    for (const sid of this.loaded) {
+      const c = this.hub.peek(`${AGENT}:${sid}`);
+      if (!c) continue;
+      if (c.state.approvals.length || c.state.tasks.some((t) => t.status === 'running')) return false;
+      if (c.summary.status === 'running' || c.summary.status === 'starting' || c.summary.status === 'waiting') return false;
+    }
+    return true;
+  }
+
+  /**
+   * agy's ACP has no session/delete; the CLI's own `agy conversations clean --yes <id>` removes the conversation database,
+   * annotations and its row in conversation_summaries.db. Left by it (checked 2026-12-08, agy 1.5.26): `brain/<id>/` (with a
+   * transcript.jsonl copy and the agent's scratch files) and the title/preview in cache/conversation_metadata.json —
+   * removed here. agy's logs keep only the title.
+   * Its summary (title, first message) also stays in conversation_summaries.db and jetbox_summaries_proto.pb, and the running
+   * agy acp keeps it in memory (session/list still returns it — the hub hides deleted ids) and writes it back. So: purged now,
+   * remembered in `agyPurge` (state.json) and purged again once agy acp has exited (see purge.ts and the constructor).
+   */
+  protected async deleteSession(sid: string) {
+    if (!/^[0-9a-f-]{36}$/i.test(sid)) throw new Error(`странный id разговора: ${sid}`);
+    await new Promise<void>((resolve, reject) =>
+      execFile(config.agyBin, ['conversations', 'clean', '--yes', sid], { timeout: 60_000 }, (err, _out, errOut) =>
+        err ? reject(new Error(`agy conversations clean: ${String(errOut || err.message).trim().slice(0, 300)}`)) : resolve(),
+      ),
+    );
+    const root = AGY_ROOT;
+    fs.rmSync(path.join(root, 'brain', sid), { recursive: true, force: true });
+    const cache = path.join(root, 'cache/conversation_metadata.json');
+    try {
+      const j = JSON.parse(fs.readFileSync(cache, 'utf8'));
+      if (j?.conversations && typeof j.conversations === 'object' && sid in j.conversations) {
+        delete j.conversations[sid];
+        const tmp = `${cache}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(j), { mode: 0o600 });
+        fs.renameSync(tmp, cache);
+      }
+    } catch {}
+    store.setAgyPurge([...new Set([...store.agyPurge(), sid])]);
+    purgeAgy([sid]);
   }
 
   // ------------------------------------------------------------ settings: set_model (model-effort ids) + set_mode

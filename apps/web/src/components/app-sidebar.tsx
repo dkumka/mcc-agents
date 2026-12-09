@@ -134,7 +134,7 @@ function ChatRow({
     <SidebarMenuItem className="flex items-center gap-1">
       <SidebarMenuButton isActive={active} onClick={onPick} className="h-auto min-h-10 min-w-0 flex-1 gap-2 py-2" title={title ?? c.title}>
         <AgentMark agent={c.agent} className="opacity-90" />
-        <span className={cn('min-w-0 flex-1 truncate', c.unread && 'font-semibold')}>{c.title}</span>
+        <span className={cn('min-w-0 flex-1 truncate text-[13px]', c.unread && 'font-semibold')}>{c.title}</span>
         <span className="inline-flex shrink-0 items-center gap-1.5 empty:hidden">
           {pinnedMark && (
             <span title="Закреплён" aria-label="Закреплён" className="inline-flex shrink-0 items-center text-amber-600 dark:text-amber-400">

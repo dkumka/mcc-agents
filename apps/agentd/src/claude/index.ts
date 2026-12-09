@@ -21,8 +21,9 @@ import { logger } from '../log.ts';
 import { store } from '../store.ts';
 import { classifyClaudeTool } from '../tools.ts';
 import { ClaudeNormalizer } from './normalize.ts';
-import { forkSessionFile, loadClaudeHistory, scanClaudeSessions, sessionFile } from './sessions.ts';
+import { deleteClaudeSession, forkSessionFile, loadClaudeHistory, scanClaudeSessions, sessionFile } from './sessions.ts';
 import { UPLOADS_DIR } from '../uploads.ts';
+import { isOwnChatFolder } from '../delete.ts';
 
 const log = logger('claude');
 type Json = Record<string, any>;
@@ -134,6 +135,8 @@ class ClaudeProc {
       '--include-partial-messages',
       '--permission-prompt-tool',
       'stdio',
+      // after each turn: a `prompt_suggestion` message with a guess of the next prompt (as in the interactive CLI)
+      '--prompt-suggestions',
       // attached files live outside the project
       '--add-dir',
       UPLOADS_DIR,
@@ -222,6 +225,7 @@ class ClaudeProc {
     });
     this.pendingTurns++;
     this.pending.add(uuid);
+    if (this.chat.state.suggestion) this.chat.patch({ suggestion: '' });
     this.chat.setStatus('running');
     this.bumpIdle();
   }
@@ -260,6 +264,24 @@ class ClaudeProc {
     if (busy) return this.bumpIdle();
     log.info(`idle close ${this.chat.id}`);
     this.close();
+  }
+
+  /** close() and wait for the process to end (SIGKILL after 8 s): nothing may write the session after this. */
+  async closeAndWait() {
+    if (this.exited) return;
+    const timers: NodeJS.Timeout[] = [];
+    const gone = new Promise<void>((resolve) => {
+      this.child.once('exit', () => resolve());
+      timers.push(setTimeout(resolve, 10_000)); // 'error' instead of 'exit': do not hang
+    });
+    this.close();
+    timers.push(
+      setTimeout(() => {
+        if (!this.exited) this.child.kill('SIGKILL');
+      }, 8000),
+    );
+    await gone;
+    for (const t of timers) clearTimeout(t);
   }
 
   close() {
@@ -327,6 +349,12 @@ class ClaudeProc {
           // the last message finished after the turn's result (the CLI reports it in this order)
           if (this.lastResult && this.idleNow) this.finishTurn();
         }
+        return;
+      }
+      case 'prompt_suggestion': {
+        const text = typeof ev.suggestion === 'string' ? ev.suggestion.trim() : '';
+        // a late guess for a turn that is already over (a new message went out) is stale
+        if (text && this.idleNow) this.chat.patch({ suggestion: text });
         return;
       }
       case 'rate_limit_event':
@@ -629,6 +657,17 @@ export class ClaudeAdapter implements Adapter {
 
   async release(chat: Chat) {
     this.procs.get(chat.id)?.close();
+  }
+
+  async remove(chat: Chat) {
+    const own = new Set([...this.procs.values()].map((p) => p.pid));
+    const foreign = foreignProcess(chat.nativeId, own);
+    if (foreign) throw new Error(`сессию держит другой процесс claude (pid ${foreign}) — например, терминал. Закройте его и повторите`);
+    const p = this.procs.get(chat.id);
+    if (p && !p.exited) await p.closeAndWait();
+    this.procs.delete(chat.id);
+    const removed = deleteClaudeSession(chat.nativeId, isOwnChatFolder(chat.cwd));
+    log.info(`removed ${chat.id}: ${removed.join(', ') || 'nothing on disk'}`);
   }
 
   procExited(p: ClaudeProc) {

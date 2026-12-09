@@ -220,14 +220,28 @@ function TaskRow({ chatId, t }: { chatId: string; t: BgTask }) {
             <span className="block truncate text-sm">{t.description || t.id}</span>
             <span className="block text-[11px] text-muted-foreground">
               {t.status === 'running' ? 'выполняется' : t.status === 'completed' ? 'завершена' : t.status === 'failed' ? 'ошибка' : 'остановлена'} · {timeAgo(t.startedAt)}
+              {t.summary && t.status !== 'running' ? ` · ${t.summary}` : ''}
             </span>
           </span>
         </button>
-        {t.status === 'running' && (
-          <Button variant="outline" size="sm" className="h-8 shrink-0" onClick={() => store.stopTask(chatId, t.id)}>
-            <SquareIcon className="size-3 fill-current" /> Стоп
-          </Button>
-        )}
+        {t.status === 'running' &&
+          (chatId.startsWith('claude:') ? (
+            <Button variant="outline" size="sm" className="h-8 shrink-0" onClick={() => store.stopTask(chatId, t.id)}>
+              <SquareIcon className="size-3 fill-current" /> Стоп
+            </Button>
+          ) : (
+            // ACP agents (Antigravity, OpenCode): the agent gets a message asking it to stop the command — killing the process
+            // behind its back made OpenCode start it again
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 shrink-0"
+              title="Остановить одну задачу протокол не умеет — агенту уйдёт сообщение с просьбой остановить эту команду"
+              onClick={() => store.stopTask(chatId, t.id)}
+            >
+              <SquareIcon className="size-3 fill-current" /> Попросить остановить
+            </Button>
+          ))}
       </div>
       {open && (
         <pre className="scrollbar-thin max-h-72 overflow-auto whitespace-pre-wrap break-anywhere border-t bg-muted/40 p-2.5 font-mono text-[11.5px]">{out || t.summary || 'Нет вывода'}</pre>

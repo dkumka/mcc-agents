@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpIcon, BrainIcon, CheckIcon, ChevronDownIcon, CpuIcon, FileIcon, Loader2Icon, MicIcon, PaperclipIcon, ShieldIcon, SlashIcon, SquareIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
+import { ArrowUpIcon, BrainIcon, CheckIcon, ChevronDownIcon, CpuIcon, FileIcon, Loader2Icon, MicIcon, PaperclipIcon, ShieldIcon, SlashIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import type { AgentCapabilities, AttachedFile, ChatSettings, SendPayload } from '@mcc-agents/protocol';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -254,6 +254,7 @@ export function Composer({
   placeholder,
   autoFocus,
   sending,
+  suggestion,
 }: {
   draftKey: string;
   cwd: string;
@@ -266,6 +267,8 @@ export function Composer({
   placeholder?: string;
   autoFocus?: boolean;
   sending?: boolean;
+  /** The agent's guess of the next prompt: the placeholder of the empty field, Tab inserts it (phone: a chip above). */
+  suggestion?: string;
 }) {
   const [text, setText] = useState('');
   const [images, setImages] = useState<Img[]>([]);
@@ -312,7 +315,8 @@ export function Composer({
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
-  }, [text]);
+    // a long suggestion in the placeholder grows the field too
+  }, [text, suggestion, busy]);
 
   useEffect(() => {
     // never pop the keyboard by itself on touch devices
@@ -456,6 +460,17 @@ export function Composer({
     window.addEventListener('mcc:dictate', go);
     return () => window.removeEventListener('mcc:dictate', go);
   }, []);
+  const showSuggestion = !!suggestion && !text && !images.length && !attachments.length && !busy && !dictating;
+  const takeSuggestion = (focus: boolean) => {
+    if (!suggestion) return;
+    setText(suggestion);
+    setPopup(null);
+    if (focus)
+      requestAnimationFrame(() => {
+        ta.current?.focus();
+        ta.current?.setSelectionRange(suggestion.length, suggestion.length);
+      });
+  };
 
   const upload = (f: File, forImage = false) => {
     const id = Math.random().toString(36).slice(2);
@@ -522,8 +537,20 @@ export function Composer({
           </div>
         </div>
       )}
+      {showSuggestion && isMobile && !popup && (
+        // no Tab on a phone: the guess is a chip above the field, a tap puts it into the field (to edit or send)
+        <button
+          type="button"
+          onClick={() => takeSuggestion(false)}
+          className="mb-2 flex min-h-10 w-full min-w-0 items-center gap-2 rounded-xl border border-dashed bg-card/60 px-3 py-2 text-left text-[13px] text-muted-foreground active:bg-muted"
+          aria-label={`Подставить: ${suggestion}`}
+        >
+          <SparklesIcon className="size-3.5 shrink-0" />
+          <span className="line-clamp-2 min-w-0">{suggestion}</span>
+        </button>
+      )}
       <div
-        className="rounded-2xl border bg-card shadow-sm transition-colors focus-within:border-ring/70"
+        className="relative rounded-2xl border bg-card shadow-sm transition-colors focus-within:border-ring/70"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -601,7 +628,7 @@ export function Composer({
           ref={ta}
           value={text}
           rows={1}
-          placeholder={placeholder ?? 'Сообщение… / — команды, @ — файлы'}
+          placeholder={showSuggestion && !isMobile ? suggestion : (placeholder ?? 'Сообщение… / — команды, @ — файлы')}
           enterKeyHint={isMobile ? 'enter' : 'send'}
           onChange={(e) => {
             setText(e.target.value);
@@ -629,6 +656,11 @@ export function Composer({
                 return;
               }
             }
+            if (e.key === 'Tab' && !e.shiftKey && showSuggestion) {
+              e.preventDefault();
+              takeSuggestion(true);
+              return;
+            }
             if (e.key === 'Escape' && dictation.state === 'recording') {
               e.preventDefault();
               dictation.cancel();
@@ -652,8 +684,21 @@ export function Composer({
             }
           }}
           onBlur={() => setTimeout(() => setPopup(null), 150)}
-          className="block max-h-[40vh] min-h-[44px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-base leading-relaxed outline-none placeholder:text-muted-foreground md:text-sm"
+          className={cn(
+            'block max-h-[40vh] min-h-[44px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-base leading-relaxed outline-none placeholder:text-muted-foreground md:text-sm',
+            showSuggestion && !isMobile && 'pr-16',
+          )}
         />
+        {showSuggestion && !isMobile && (
+          <button
+            type="button"
+            onClick={() => takeSuggestion(true)}
+            title="Подставить подсказку (Tab)"
+            className="absolute right-3 top-3 rounded border bg-muted px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-muted-foreground hover:text-foreground"
+          >
+            Tab
+          </button>
+        )}
         <div className="flex items-center gap-0.5 px-1 pb-1.5 md:gap-1 md:px-1.5">
           <Button type="button" variant="ghost" size="icon" className="size-9 shrink-0 text-muted-foreground" onClick={() => fileInput.current?.click()} aria-label="Прикрепить файлы" title="Прикрепить файлы (до 50 МБ)">
             <PaperclipIcon className="size-4" />

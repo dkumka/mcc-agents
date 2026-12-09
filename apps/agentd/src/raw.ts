@@ -43,10 +43,23 @@ im.save(sys.argv[2], 'JPEG', quality=80, optimize=True)
 `;
 const inflight = new Map<string, Promise<string | null>>();
 
+function thumbKey(abs: string, st: fs.Stats): string {
+  return createHash('sha1').update(`${abs}|${st.size}|${st.mtimeMs}|${THUMB_PX}`).digest('hex');
+}
+
+/** Before a file is deleted: drop its cached preview (the key needs the file's size and mtime). */
+export function dropThumb(abs: string) {
+  try {
+    const st = fs.statSync(abs);
+    if (!st.isFile() || !THUMBABLE.test(mimeOf(abs)) || st.size < 150_000) return;
+    fs.rmSync(path.join(THUMBS, `${thumbKey(abs, st)}.jpg`), { force: true });
+  } catch {}
+}
+
 /** Cached JPEG preview of a big image; null → serve the original. */
 function thumbnail(abs: string, st: fs.Stats): Promise<string | null> {
   if (!THUMBABLE.test(mimeOf(abs)) || st.size < 150_000) return Promise.resolve(null);
-  const key = createHash('sha1').update(`${abs}|${st.size}|${st.mtimeMs}|${THUMB_PX}`).digest('hex');
+  const key = thumbKey(abs, st);
   const out = path.join(THUMBS, `${key}.jpg`);
   if (fs.existsSync(out)) return Promise.resolve(out);
   const running = inflight.get(key);

@@ -295,9 +295,22 @@ class Store {
         return;
       }
       case 'chatRemoved': {
+        const gone = this.state.chats[m.chatId];
         const chats = { ...this.state.chats };
         delete chats[m.chatId];
-        this.set({ chats });
+        const states = { ...this.state.states };
+        delete states[m.chatId];
+        delete this.idx[m.chatId];
+        this.subs.delete(m.chatId);
+        this.set({ chats, states });
+        // the open chat was deleted (here or on another device): to a new chat of the same mode
+        if (this.state.route.kind === 'chat' && this.state.route.chatId === m.chatId) this.navigate({ kind: 'new', mode: gone?.mode ?? this.state.mode }, { replace: true });
+        // its unsent draft too — after the composer has unmounted (it saves the draft then)
+        setTimeout(() => {
+          try {
+            localStorage.removeItem(`draft:${m.chatId}`);
+          } catch {}
+        }, 1000);
         return;
       }
       case 'limits':
@@ -339,6 +352,12 @@ class Store {
         const cb = this.waitingCreate.get(m.reqId);
         this.waitingCreate.delete(m.reqId);
         cb?.(m.chatId);
+        return;
+      }
+      case 'deleted': {
+        const cb = this.waitingCreate.get(m.reqId);
+        this.waitingCreate.delete(m.reqId);
+        cb?.(m.chatIds[0] ?? '');
         return;
       }
       case 'error': {
@@ -465,6 +484,23 @@ class Store {
           this.subs.add(id);
           resolve(id);
         } else reject(new Error(err ?? 'Не удалось продолжить в другом агенте'));
+      });
+    });
+  }
+
+  /** Delete for good (CLI history, conversation folder, uploads). Resolves when the server has done it. */
+  remove(chatId: string, confirm: string): Promise<void> {
+    const reqId = Math.random().toString(36).slice(2);
+    return new Promise((resolve, reject) => {
+      if (!this.send({ t: 'delete', reqId, chatId, confirm })) return reject(new Error('Нет соединения с сервером'));
+      const timer = setTimeout(() => {
+        this.waitingCreate.delete(reqId);
+        reject(new Error('Сервер не ответил'));
+      }, 120_000);
+      this.waitingCreate.set(reqId, (id, err) => {
+        clearTimeout(timer);
+        if (id !== null) resolve();
+        else reject(new Error(err ?? 'Не удалось удалить чат'));
       });
     });
   }

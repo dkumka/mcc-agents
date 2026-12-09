@@ -12,6 +12,7 @@ import {
   PinIcon,
   PinOffIcon,
   RefreshCwIcon,
+  Trash2Icon,
   TerminalIcon,
   TriangleAlertIcon,
   GitBranchIcon,
@@ -228,6 +229,9 @@ function Header({ state, caps }: { state: ChatState; caps: AgentCapabilities | n
             <DropdownMenuItem className="py-2.5" onClick={() => setArchived(s.id, !s.archived)}>
               {s.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />} {s.archived ? 'Вернуть из архива' : 'В архив'}
             </DropdownMenuItem>
+            <DropdownMenuItem className="py-2.5" variant="destructive" onClick={() => ui.set({ remove: { chatId: s.id } })}>
+              <Trash2Icon /> Удалить навсегда…
+            </DropdownMenuItem>
             <DropdownMenuItem className="py-2.5" onClick={() => window.location.reload()}>
               <RefreshCwIcon /> Обновить страницу
             </DropdownMenuItem>
@@ -310,8 +314,14 @@ export function ChatView({ chatId }: { chatId: string }) {
           onSettings={(st) => store.setSettings(chatId, st)}
           busy={busy}
           onSend={onSend}
-          onStop={() => store.interrupt(chatId)}
+          onStop={() => {
+            // agy: a stop also kills the session's background commands (dev servers, long tests)
+            const bg = s.agent === 'antigravity' ? state.tasks.filter((t) => t.status === 'running').length : 0;
+            if (bg && !window.confirm(`«Стоп» остановит и фоновые задачи этого чата (${bg}) — так устроен Antigravity. Остановить?`)) return;
+            store.interrupt(chatId);
+          }}
           placeholder={state.approvals[0]?.kind === 'question' ? 'Или напишите свой ответ…' : busy ? 'Добавить в очередь…' : undefined}
+          suggestion={state.suggestion || undefined}
           autoFocus
         />
         <StatusBar usage={state.usage} limits={limits} agent={s.agent} model={state.settings.model} tasks={state.tasks} />

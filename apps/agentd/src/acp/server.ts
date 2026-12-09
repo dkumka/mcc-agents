@@ -12,6 +12,8 @@ export interface AcpServerOptions {
   /** Binary path, read on every start (config may point elsewhere). */
   bin: () => string;
   args?: string[];
+  /** Extra client capabilities for `initialize` (OpenCode: `elicitation.form` — its questions and the web search prompt). */
+  clientCapabilities?: Json;
 }
 
 /**
@@ -81,7 +83,7 @@ export class AcpServer extends EventEmitter {
         {
           protocolVersion: 1,
           // the agent reads/writes files and runs commands itself, as in the terminal
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...this.opts.clientCapabilities },
           clientInfo: { name: config.codexClientName, title: 'mcc agents', version: config.version },
         },
         60_000,
@@ -111,6 +113,11 @@ export class AcpServer extends EventEmitter {
 
   stop() {
     this.stopped = true;
+    this.child?.kill('SIGTERM');
+  }
+
+  /** End the process but not the server: it comes back by itself after `backoff` (or with the next request). */
+  recycle() {
     this.child?.kill('SIGTERM');
   }
 

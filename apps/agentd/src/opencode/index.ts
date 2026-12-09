@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentCapabilities, ChatSettings, LimitWindow, ModelInfo, PermissionModeInfo } from '@mcc-agents/protocol';
+import type { AgentCapabilities, ChatSettings, LimitWindow, ModelInfo, PermissionModeInfo, ToolItem } from '@mcc-agents/protocol';
 import type { Hub } from '../hub.ts';
 import type { Chat } from '../chat.ts';
 import { config } from '../config.ts';
@@ -43,6 +43,16 @@ function readCache(): ModelsCache {
   }
 }
 
+/** The process exists (signal 0); EPERM — exists but not ours. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 function goKey(): string | null {
   try {
     const m = fs.readFileSync(KEY_FILE, 'utf8').match(/^\s*(?:export\s+)?OPENCODE_GO_API_KEY\s*=\s*["']?([^"'\s#]+)/m);
@@ -80,8 +90,13 @@ function modelInfo(value: string, name?: string): ModelInfo {
 export class OpenCodeAdapter extends AcpAdapter {
   readonly agent = AGENT;
   protected readonly label = 'OpenCode';
-  readonly acp = new AcpServer({ name: 'opencode acp', bin: () => config.opencodeBin });
+  // elicitation.form: without it OpenCode cancels its own questions at once — the question tool and the one-time
+  // «allow web search via …» prompt (websearch then fails with «Web search cancelled»)
+  readonly acp = new AcpServer({ name: 'opencode acp', bin: () => config.opencodeBin, clientCapabilities: { elicitation: { form: {} } } });
   private cache = readCache();
+  /** Background shells: task id (OpenCode shell id) → chat + PID; polled until the process is gone. */
+  private bg = new Map<string, { chatId: string; pid: number }>();
+  private bgTimer: NodeJS.Timeout | null = null;
 
   constructor(hub: Hub) {
     super(hub, 'opencode');
@@ -180,6 +195,50 @@ export class OpenCodeAdapter extends AcpAdapter {
   protected autoMode() {
     return 'build';
   }
+
+  // ------------------------------------------------------------ background shells
+
+  /**
+   * OpenCode tells it plainly: the shell call has `background: true` and its output reads «Command moved to the background
+   * (shell ID: sh_…). PID: N. Output is streaming to: <file>». The card says «done» at once — the command runs on: a
+   * background task with that file as live output; it ends when the PID is gone (polled every 5 s).
+   */
+  protected onToolSettled(chat: Chat, _st: Sess, item: ToolItem) {
+    if (item.category !== 'bash' || item.status !== 'done' || !item.output) return;
+    const m = item.output.match(/moved to the background \(shell ID: ([\w-]+)\)[\s\S]*?PID: (\d+)(?:[\s\S]*?streaming to: (\S+))?/);
+    if (!m) return;
+    const [, id, pidRaw, file] = m;
+    const pid = Number(pidRaw);
+    if (chat.state.tasks.some((t) => t.id === id) || !alive(pid)) return;
+    chat.upsert({ ...item, status: 'running', backgroundTaskId: id });
+    chat.upsertTask({ id, description: item.title, type: 'opencode_shell', status: 'running', toolItemId: item.id, outputFile: file, startedAt: item.ts ?? Date.now() });
+    this.bg.set(id, { chatId: chat.id, pid });
+    this.bgTimer ??= setInterval(() => this.pollBackground(), 5000);
+  }
+
+  private pollBackground() {
+    for (const [id, b] of this.bg) {
+      const chat = this.hub.peek(b.chatId);
+      const task = chat?.state.tasks.find((t) => t.id === id);
+      if (!chat || !task || task.status !== 'running') {
+        this.bg.delete(id);
+        continue;
+      }
+      if (alive(b.pid)) continue;
+      this.bg.delete(id);
+      const asked = this.stopAsked.delete(id);
+      chat.upsertTask({ id, status: asked ? 'stopped' : 'completed', endedAt: Date.now(), summary: asked ? undefined : 'процесс завершился' });
+      const it = task.toolItemId ? chat.tool(task.toolItemId) : undefined;
+      if (it?.status === 'running') chat.upsert({ ...it, status: 'done' });
+    }
+    if (!this.bg.size && this.bgTimer) {
+      clearInterval(this.bgTimer);
+      this.bgTimer = null;
+    }
+  }
+
+  // stopTask — the base one: the agent is asked to stop the command. Killing the PID ourselves was tried (2026-12-07):
+  // OpenCode got «the command finished», took it for a crash and started the server again (nohup setsid, out of sight).
 
   // ------------------------------------------------------------ messages mid-turn, fork
 

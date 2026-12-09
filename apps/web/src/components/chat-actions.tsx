@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { setArchived } from '@/lib/archive';
-import { canBranch } from '@/lib/format';
+import { canForkWhole } from '@/lib/format';
 import { store } from '@/lib/store';
 import { ui } from '@/lib/ui';
 import { cn } from '@/lib/utils';
@@ -84,7 +84,7 @@ function chatActionList(chat: ChatSummary, rename: () => void, remove: () => voi
   return [
     { label: 'Переименовать', run: rename },
     { label: chat.pinned ? 'Открепить' : 'Закрепить', run: () => store.meta(chat.id, { pinned: !chat.pinned }) },
-    ...(canBranch(chat.id) ? [{ label: 'Форк чата…', disabled: busy, run: () => ui.set({ fork: { chatId: chat.id } }) }] : []),
+    ...(canForkWhole(chat.id) ? [{ label: 'Форк чата…', disabled: busy, run: () => ui.set({ fork: { chatId: chat.id } }) }] : []),
     { label: 'Продолжить в другом агенте…', disabled: busy, run: () => ui.set({ handoff: { chatId: chat.id } }) },
     'separator',
     { label: `В работе ${chat.taskStage === 'in-progress' ? '✓' : ''}`, run: () => store.meta(chat.id, { taskStage: 'in-progress' }) },
@@ -92,7 +92,8 @@ function chatActionList(chat: ChatSummary, rename: () => void, remove: () => voi
     { label: 'Убрать статус', disabled: !chat.taskStage, run: () => store.meta(chat.id, { taskStage: null }) },
     'separator',
     { label: chat.archived ? 'Вернуть из архива' : 'Архивировать', run: () => setArchived(chat.id, !chat.archived) },
-    { label: 'Удалить чат', destructive: true, run: remove },
+    { label: 'Убрать из панели…', destructive: true, run: remove },
+    { label: 'Удалить навсегда…', destructive: true, disabled: busy, run: () => ui.set({ remove: { chatId: chat.id } }) },
   ];
 }
 

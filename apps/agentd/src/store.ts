@@ -43,6 +43,8 @@ interface StoreData {
   tgMessages: Record<string, TgMessage>;
   autoModeMigrated?: boolean;
   localVoiceMigrated?: boolean;
+  /** Deleted Antigravity conversations whose summary row agy acp may write back while it lives (see antigravity). */
+  agyPurge?: string[];
 }
 
 export interface TgMessage {
@@ -148,6 +150,29 @@ export const store = {
   },
   setMeta(id: string, patch: Partial<ChatMeta>) {
     data.meta[id] = { ...data.meta[id], ...patch };
+    save();
+  },
+  /** A chat deleted for good: its metadata, links to it from other chats and its Telegram approval messages. */
+  forget(id: string) {
+    delete data.meta[id];
+    for (const m of Object.values(data.meta)) {
+      if (m.forkOf === id) delete m.forkOf;
+      if (m.rewoundFrom === id) delete m.rewoundFrom;
+      if (m.handoffFrom === id) delete m.handoffFrom;
+      if (m.handoffTo === id) delete m.handoffTo;
+    }
+    for (const [k, t] of Object.entries(data.tgMessages ?? {})) if (t.chatId === id) delete data.tgMessages[k];
+    save();
+  },
+  /** Every chat's metadata (for links between chats). */
+  allMeta(): Record<string, ChatMeta> {
+    return data.meta;
+  },
+  agyPurge(): string[] {
+    return data.agyPurge ?? [];
+  },
+  setAgyPurge(ids: string[]) {
+    data.agyPurge = ids.length ? ids : undefined;
     save();
   },
   limits(): AgentLimits[] {

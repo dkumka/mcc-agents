@@ -178,6 +178,81 @@ interface PendingReq {
   sid: string;
   toolCallId?: string;
   options: { optionId: string; name: string; kind: string }[];
+  /** `elicitation/create` (a form: OpenCode's questions): answered with {action, content}, not a permission outcome. */
+  form?: FormField[];
+}
+
+/** One field of an ACP form elicitation, shown as one question. */
+interface FormField {
+  key: string;
+  question: string;
+  type: string;
+  multi: boolean;
+  options: { label: string; value: unknown }[];
+  /** `<key>_custom`: OpenCode's «own answer» companion field. */
+  customKey?: string;
+}
+
+/** requestedSchema (flat JSON Schema object, MCP elicitation style) → fields; null if something can't be shown. */
+function formFields(schema: Json): FormField[] | null {
+  const props: Json = schema?.properties ?? {};
+  const keys = Object.keys(props);
+  const fields: FormField[] = [];
+  const seen = new Set<string>();
+  for (const key of keys) {
+    const pr: Json = props[key] ?? {};
+    if (key.endsWith('_custom') && keys.includes(key.slice(0, -7))) continue;
+    const multi = pr.type === 'array';
+    const opts: Json[] = multi ? (pr.items?.anyOf ?? pr.items?.oneOf ?? (pr.items?.enum ?? []).map((v: unknown) => ({ const: v }))) : (pr.oneOf ?? pr.anyOf ?? (pr.enum ?? []).map((v: unknown) => ({ const: v })));
+    let options = opts.map((o) => ({ label: String(o.title ?? o.const), value: o.const }));
+    if (pr.type === 'boolean') options = [{ label: 'Да', value: true }, { label: 'Нет', value: false }];
+    if (!['string', 'array', 'boolean', 'number', 'integer'].includes(pr.type)) return null;
+    let question = String(pr.description ?? pr.title ?? key);
+    if (seen.has(question)) question = `${question} (${key})`;
+    seen.add(question);
+    fields.push({ key, question, type: pr.type, multi, options, customKey: props[`${key}_custom`] ? `${key}_custom` : undefined });
+  }
+  return fields.length ? fields : null;
+}
+
+/** The web UI's answer (labels joined with «, », plus free text) → form content (unmatched answers are left out). */
+function formContent(fields: FormField[], answers: Record<string, string> | undefined): Json {
+  const out: Json = {};
+  for (const f of fields) {
+    let ans = (answers?.[f.question] ?? '').trim();
+    if (!ans) continue;
+    const exact = f.options.find((o) => o.label === ans);
+    if (exact && !f.multi) {
+      out[f.key] = exact.value;
+      continue;
+    }
+    if (f.multi) {
+      const picked: unknown[] = [];
+      // labels may contain «, » themselves: match whole labels, longest first; what is left is free text
+      let rest = `, ${ans}, `;
+      for (const o of [...f.options].sort((a, b) => b.label.length - a.label.length)) {
+        const needle = `, ${o.label}, `;
+        const at = rest.indexOf(needle);
+        if (at < 0) continue;
+        picked.push(o.value);
+        rest = rest.slice(0, at) + ', ' + rest.slice(at + needle.length);
+      }
+      ans = rest.replace(/^[\s,]+|[\s,]+$/g, '');
+      if (picked.length) out[f.key] = picked;
+      if (ans && f.customKey) out[f.customKey] = ans;
+      continue;
+    }
+    if (f.type === 'number' || f.type === 'integer') {
+      const v = Number(ans.replace(',', '.'));
+      if (Number.isFinite(v)) out[f.key] = f.type === 'integer' ? Math.round(v) : v;
+    } else if (f.type === 'string' && !f.options.length) out[f.key] = ans;
+    else if (f.customKey) out[f.customKey] = ans;
+    else {
+      const loose = f.options.find((o) => o.label.toLowerCase() === ans.toLowerCase());
+      if (loose) out[f.key] = loose.value;
+    }
+  }
+  return out;
 }
 
 interface PendingQuestion {
@@ -208,6 +283,10 @@ export abstract class AcpAdapter implements Adapter {
   protected commands: SlashCommand[] = [];
   /** Plan / tier shown with the limits («Google AI Pro», «OpenCode Go»). */
   protected tier?: string;
+  /** session/cancel also kills the session's background commands (agy: yes, seen in its log; OpenCode: no). */
+  protected cancelKillsBackground = false;
+  /** Background tasks the agent was asked to stop: when they end, they are «остановлена», not «завершена». */
+  protected stopAsked = new Set<string>();
   protected capsCache: { at: number; caps: AgentCapabilities } | null = null;
 
   constructor(hub: Hub, logName: string) {
@@ -241,6 +320,7 @@ export abstract class AcpAdapter implements Adapter {
         const chat = this.hub.peek(`${this.agent}:${sid}`);
         if (!chat) continue;
         chat.settleRunningTools('interrupted');
+        this.endBackground(chat, 'stopped');
         chat.patch({ live: false, approvals: [] });
         chat.loaded = false;
       }
@@ -496,7 +576,8 @@ export abstract class AcpAdapter implements Adapter {
     st.lastStop = undefined;
     for (const [id, req] of this.pending) if (req.sid === chat.nativeId) this.pending.delete(id);
     // agy moves long commands to the background and ends the turn while they run: they stay «running» until their
-    // tool_call_update arrives; only a stop or a failure ends them here
+    if (outcome === 'interrupted' && this.cancelKillsBackground) this.endBackground(chat, 'stopped');
+    if (outcome === 'done') this.markBackground(chat, st);
     if (outcome !== 'done') {
       this.clearPendingQuestions(chat, chat.nativeId, 'interrupted');
       chat.settleRunningTools('interrupted');
@@ -547,7 +628,7 @@ export abstract class AcpAdapter implements Adapter {
     // pending permission requests must be answered «cancelled» (ACP)
     for (const [id, req] of this.pending) {
       if (req.sid !== sid) continue;
-      this.acp.respond(req.rpcId, { outcome: { outcome: 'cancelled' } });
+      this.acp.respond(req.rpcId, req.form ? { action: 'cancel' } : { outcome: { outcome: 'cancelled' } });
       this.pending.delete(id);
       chat.removeApproval(id);
     }
@@ -587,6 +668,12 @@ export abstract class AcpAdapter implements Adapter {
     if (!req) throw new Error('запрос уже неактуален');
     this.pending.delete(d.approvalId);
     const allow = d.decision === 'allow';
+    if (req.form) {
+      this.acp.respond(req.rpcId, allow ? { action: 'accept', content: formContent(req.form, d.answers) } : { action: 'decline' });
+      // «Пропустить» → decline: OpenCode tells the model the question was dismissed, the turn goes on
+      chat.removeApproval(d.approvalId);
+      return;
+    }
     const pick = (pred: (k: string) => boolean) => req.options.find((o) => pred(o.kind))?.optionId;
     let optionId: string | undefined;
     if (allow) optionId = (d.optionId && req.options.some((o) => o.optionId === d.optionId) ? d.optionId : undefined) ?? pick((k) => k === 'allow_once') ?? pick((k) => k.startsWith('allow'));
@@ -607,8 +694,14 @@ export abstract class AcpAdapter implements Adapter {
     await this.applyTo(chat.nativeId, this.sess(chat.nativeId), { ...chat.state.settings, ...s });
   }
 
-  async stopTask() {
-    throw new Error(`Фоновые задачи ${this.label} из веба не останавливаются`);
+  /** ACP has no «stop this task»: the agent is asked to stop that command (it has its own task tools). */
+  async stopTask(chat: Chat, taskId: string) {
+    const t = chat.state.tasks.find((x) => x.id === taskId);
+    if (!t || t.status !== 'running') throw new Error('задача уже не выполняется');
+    const text = `Останови фоновую команду \`${t.description}\` — она ещё выполняется — и не перезапускай её. Другие фоновые задачи не трогай. Ответь коротко.`;
+    this.stopAsked.add(taskId);
+    chat.upsert({ kind: 'user', id: randomUUID(), ts: Date.now(), text });
+    await this.send(chat, { text });
   }
 
   async release(chat: Chat) {
@@ -619,6 +712,24 @@ export abstract class AcpAdapter implements Adapter {
     chat.loaded = false;
     chat.patch({ live: false });
     await this.acp.request('session/close', { sessionId: sid }, 15_000).catch(() => {});
+  }
+
+  /** Close the session (its background tasks end too) and delete it with the agent's own means (deleteSession). */
+  async remove(chat: Chat) {
+    const sid = chat.nativeId;
+    if (this.loaded.has(sid)) {
+      this.loaded.delete(sid);
+      chat.loaded = false;
+      await this.acp.request('session/close', { sessionId: sid }, 15_000).catch(() => {});
+    }
+    this.sessions.delete(sid);
+    await this.deleteSession(sid);
+    this.log.info(`removed ${chat.id}`);
+  }
+
+  /** ACP `session/delete` (OpenCode: removes the session from its database, checked 2026-12-08). */
+  protected async deleteSession(sid: string) {
+    await this.acp.request('session/delete', { sessionId: sid }, 30_000);
   }
 
   // ------------------------------------------------------------ events
@@ -684,6 +795,7 @@ export abstract class AcpAdapter implements Adapter {
       durationMs: durationMs ?? prev?.durationMs,
       pendingQuestion: activeAsk,
     });
+    if (prev?.backgroundTaskId) item.backgroundTaskId = prev.backgroundTaskId;
     chat.upsert(item, { silent: st.replay });
     if (ask && !st.replay) {
       const aid = `q:${id}`;
@@ -700,6 +812,46 @@ export abstract class AcpAdapter implements Adapter {
           if (!chat.state.approvals.some((a) => a.id === aid)) chat.addApproval(this.questionApproval(aid, id, qs));
         }
       }
+    }
+    // a background command finished (often between turns)
+    const task = chat.state.tasks.find((t) => t.toolItemId === id && t.status === 'running');
+    if (task && (item.status === 'done' || item.status === 'error' || item.status === 'denied' || item.status === 'interrupted')) {
+      // killed (agy reports -1; a signal is 128+): stopped, not failed
+      const killed = item.exitCode === -1 || (typeof item.exitCode === 'number' && item.exitCode > 128);
+      chat.upsertTask({
+        id: task.id,
+        status: item.status === 'done' ? 'completed' : item.status === 'interrupted' || killed ? 'stopped' : 'failed',
+        endedAt: Date.now(),
+        summary: item.exitCode !== undefined && item.exitCode !== null && !killed ? `код выхода ${item.exitCode}` : undefined,
+      });
+    }
+    this.onToolSettled(chat, st, item);
+  }
+
+  /** A tool card was updated — the agent's own background markers (OpenCode: «Command moved to the background»). */
+  protected onToolSettled(_chat: Chat, _st: Sess, _item: ToolItem) {}
+
+  // ------------------------------------------------------------ background commands
+
+  /**
+   * The turn ended while commands still run: the CLI moved them to the background (agy does it after a few seconds of a
+   * long command). They become background tasks — «в фоне: N», the «Задачи» tab — until their tool_call_update ends them.
+   */
+  private markBackground(chat: Chat, st: Sess) {
+    for (const it of chat.state.items) {
+      if (it.kind !== 'tool' || it.category !== 'bash' || (it.status !== 'running' && it.status !== 'pending') || it.backgroundTaskId) continue;
+      chat.upsert({ ...it, status: 'running', backgroundTaskId: it.id });
+      chat.upsertTask({ id: it.id, description: it.title, type: 'acp_command', status: 'running', toolItemId: it.id, startedAt: st.toolStart.get(it.id) ?? it.ts ?? Date.now() });
+    }
+  }
+
+  /** The CLI stopped the session's background commands (stop / process gone). */
+  private endBackground(chat: Chat, status: 'stopped' | 'failed') {
+    for (const t of chat.state.tasks) {
+      if (t.status !== 'running') continue;
+      chat.upsertTask({ id: t.id, status, endedAt: Date.now() });
+      const it = t.toolItemId ? chat.tool(t.toolItemId) : undefined;
+      if (it && (it.status === 'running' || it.status === 'pending')) chat.upsert({ ...it, status: 'interrupted' });
     }
   }
 
@@ -774,6 +926,7 @@ export abstract class AcpAdapter implements Adapter {
   }
 
   private onRequest(id: number | string, method: string, p: Json) {
+    if (method === 'elicitation/create') return this.onElicitation(id, p);
     if (method !== 'session/request_permission') {
       this.log.warn(`unsupported agent request ${method}`);
       this.acp.respondError(id, `not supported by this client: ${method}`);
@@ -806,6 +959,29 @@ export abstract class AcpAdapter implements Adapter {
     const always = options.filter((o) => o.kind === 'allow_always');
     if (always.length) a.options = always.map((o) => ({ id: o.optionId, label: /^always( allow)?$/i.test(o.name) || o.name === 'Always Allow' ? 'Разрешать всегда' : o.name }));
     chat.addApproval(a);
+  }
+
+  /** ACP form elicitation (OpenCode: its question tool, «allow web search via …») → a question card in the chat. */
+  private onElicitation(id: number | string, p: Json) {
+    const sid = String(p.sessionId ?? '');
+    const chat = sid ? this.hub.peek(`${this.agent}:${sid}`) : undefined;
+    const fields = p.mode === 'url' ? null : formFields(p.requestedSchema);
+    if (!chat || !fields) {
+      if (!fields) this.log.warn('unsupported elicitation form');
+      this.acp.respond(id, { action: 'cancel' });
+      return;
+    }
+    const aid = String(id);
+    this.pending.set(aid, { rpcId: id, sid, toolCallId: p.toolCallId ? String(p.toolCallId) : undefined, options: [], form: fields });
+    const title = String(p.message ?? '').trim();
+    chat.addApproval({
+      id: aid,
+      kind: 'question',
+      tool: 'question',
+      title: title === 'Web Search' ? `${this.label} спрашивает про веб-поиск` : !title || /^questions?$/i.test(title) ? `${this.label} задаёт вопрос` : title,
+      questions: fields.map((f) => ({ question: f.question, multiSelect: f.multi, options: f.options.map((o) => ({ label: o.label })) })),
+      createdAt: Date.now(),
+    });
   }
 
   // ------------------------------------------------------------ limits

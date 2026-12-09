@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { AppSidebar } from '@/components/app-sidebar';
 import { DebugOverlay } from '@/components/debug-overlay';
 import { FileViewer } from '@/components/file-viewer';
+import { DeleteDialog } from '@/components/chat/delete-dialog';
 import { ForkDialog } from '@/components/chat/fork-dialog';
 import { HandoffDialog } from '@/components/chat/handoff-dialog';
 import { ChatView } from '@/components/chat/chat-view';
@@ -74,6 +75,7 @@ export function App() {
       <FileViewer />
       <ForkDialog />
       <HandoffDialog />
+      <DeleteDialog />
       <DebugOverlay />
     </SidebarProvider>
   );

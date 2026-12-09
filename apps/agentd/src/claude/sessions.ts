@@ -195,6 +195,64 @@ export function sessionFile(sessionId: string): string | undefined {
   return cache.get(sessionId)?.file;
 }
 
+/**
+ * Delete a session from disk for good: the transcript `<project>/<id>.jsonl` and its `<id>/` folder (subagents, big tool
+ * results), the per-session folders of ~/.claude (session-env, file-history, tasks, todos, debug) and its lines in
+ * ~/.claude/history.jsonl (prompts typed in a terminal `claude`); for a conversation (`conversation`), its project folder
+ * with the auto-memory once no session is left there. The CLI must not be running in it.
+ */
+export function deleteClaudeSession(sessionId: string, conversation = false): string[] {
+  if (!/^[0-9a-f-]{36}$/i.test(sessionId)) throw new Error(`странный id сессии: ${sessionId}`);
+  const removed: string[] = [];
+  const rm = (p: string) => {
+    if (!fs.existsSync(p)) return;
+    fs.rmSync(p, { recursive: true, force: true });
+    removed.push(p);
+  };
+  let dirs: string[] = [];
+  try {
+    dirs = fs.readdirSync(config.claudeProjects);
+  } catch {}
+  for (const d of dirs) {
+    const n = removed.length;
+    rm(path.join(config.claudeProjects, d, `${sessionId}.jsonl`));
+    rm(path.join(config.claudeProjects, d, sessionId));
+    // a conversation's (~/chat/…) project folder with no sessions left: its auto-memory belonged to this conversation only
+    // (and the folder's name is a path too). A project's (~/dev/…) memory is never touched.
+    try {
+      const pd = path.join(config.claudeProjects, d);
+      const rest = removed.length > n ? fs.readdirSync(pd) : null;
+      if (rest && (!rest.length || (conversation && !rest.some((f) => f.endsWith('.jsonl'))))) rm(pd);
+    } catch {}
+  }
+  const root = path.dirname(config.claudeProjects);
+  for (const sub of ['session-env', 'file-history', 'tasks', 'todos', 'debug']) {
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(path.join(root, sub));
+    } catch {
+      continue;
+    }
+    for (const n of names) if (n.startsWith(sessionId)) rm(path.join(root, sub, n));
+  }
+  const hist = path.join(root, 'history.jsonl');
+  try {
+    const text = fs.readFileSync(hist, 'utf8');
+    const needle = `"sessionId":"${sessionId}"`;
+    if (text.includes(needle)) {
+      const kept = text.split('\n').filter((l) => !l.includes(needle));
+      const tmp = `${hist}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, kept.join('\n'), { mode: 0o600 });
+      fs.renameSync(tmp, hist);
+      removed.push(`${hist} (строки сессии)`);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('history.jsonl', e);
+  }
+  cache.delete(sessionId);
+  return removed;
+}
+
 /** Load the full transcript into the chat (silent: caller sends a snapshot afterwards). */
 export async function loadClaudeHistory(chat: Chat, file: string): Promise<ClaudeNormalizer> {
   const norm = new ClaudeNormalizer(chat, true);

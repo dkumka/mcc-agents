@@ -283,6 +283,11 @@ export interface ChatState {
   busyElsewhere?: string;
   /** Last error from the CLI (shown as a banner). */
   error?: string;
+  /**
+   * The CLI's guess of the next prompt (Claude `--prompt-suggestions`), shown in the empty input; Tab inserts it.
+   * '' — cleared (a new message was sent).
+   */
+  suggestion?: string;
 }
 
 // ---------------------------------------------------------------- capabilities
@@ -428,6 +433,11 @@ export type ClientMessage =
   | { t: 'handoff'; reqId: string; chatId: ChatId; agent: AgentKind; settings: ChatSettings; note?: string; cwd?: string }
   /** Undo a rollback: show the original again, hide this branch. */
   | { t: 'unrewind'; chatId: ChatId }
+  /**
+   * Delete for good: the CLI's own session (history on disk), our metadata, the conversation folder (~/chat/…) and the
+   * uploads only this chat used. Hidden rollback relatives go too. Answered with `deleted` (reqId) or `error`.
+   */
+  | { t: 'delete'; reqId: string; chatId: ChatId; confirm: string }
   | { t: 'send'; chatId: ChatId; message: SendPayload }
   | { t: 'interrupt'; chatId: ChatId }
   | { t: 'decide'; chatId: ChatId; decision: ApprovalDecision }
@@ -454,6 +464,7 @@ export type ServerMessage =
   | { t: 'delta'; chatId: ChatId; itemId: string; text: string }
   | { t: 'state'; chatId: ChatId; patch: Partial<Omit<ChatState, 'items' | 'summary'>> }
   | { t: 'created'; reqId: string; chatId: ChatId }
+  | { t: 'deleted'; reqId: string; chatIds: ChatId[] }
   | { t: 'error'; message: string; chatId?: ChatId; reqId?: string }
   | { t: 'prefs'; prefs: PrefsState }
   | { t: 'pong' };

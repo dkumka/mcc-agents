@@ -21,6 +21,7 @@ import { Chat, type ChatSink } from './chat.ts';
 import { CHAT_ROOT, isChatDir, newChatDir } from './chat-dirs.ts';
 import { config } from './config.ts';
 import { logger } from './log.ts';
+import { isOwnChatFolder, removeChatFolder, removeUploads, uploadsOf } from './delete.ts';
 import { handoffFile, handoffMessage, promoteMessage } from './handoff.ts';
 import { store, type ChatMeta } from './store.ts';
 import { TelegramBridge, escapeHtml } from './telegram.ts';
@@ -38,6 +39,8 @@ export interface Adapter {
   prepare(cwd: string, settings: ChatSettings): Promise<string>;
   /** A browser connected (opened the UI): a chance to refresh stale data, e.g. limits. */
   clientConnected?(): void;
+  /** Delete the CLI's own session for good (history on disk) by the CLI's own means; the chat is not running. */
+  remove(chat: Chat): Promise<void>;
   /** Copy the dialogue into a new session (up to, not including, the user message `beforeItemId`); returns its native id. */
   fork(chat: Chat, title: string, beforeItemId?: string): Promise<string>;
   send(chat: Chat, message: SendPayload, uuid: string, isNew: boolean): Promise<void>;
@@ -70,6 +73,9 @@ export class Hub implements ChatSink {
   private refreshSoon: NodeJS.Timeout | null = null;
   private lastNotify = new Map<string, number>();
   private listErrors: Partial<Record<AgentKind, string>> = {};
+  /** Deleted for good: a list fetched before the deletion must not bring them back. */
+  private deleting = false;
+  private deleted = new Set<string>();
   readonly tg = new TelegramBridge();
   readonly tga: TgApprovals;
 
@@ -169,6 +175,7 @@ export class Hub implements ChatSink {
         }
         const ids = new Set(list.map((s) => s.id));
         for (const s of list) {
+          if (this.deleted.has(s.id)) continue;
           const chat = this.chats.get(s.id);
           if (!chat) {
             this.chats.set(s.id, new Chat(s, this));
@@ -351,6 +358,7 @@ export class Hub implements ChatSink {
   }
 
   private need(id: string): Chat {
+    if (this.deleted.has(id)) throw new Error('Чат удаляется или уже удалён');
     const c = this.chats.get(id);
     if (!c) throw new Error('чат не найден');
     return c;
@@ -510,6 +518,18 @@ export class Hub implements ChatSink {
         this.summaryChanged(chat);
         return;
       }
+      case 'delete': {
+        if (this.deleting) throw new Error('Дождитесь завершения удаления');
+        if (msg.confirm !== this.decorate(this.need(msg.chatId).summary).title) throw new Error('Введите название чата для подтверждения');
+        this.deleting = true;
+        try {
+          const chatIds = await this.deleteChat(msg.chatId);
+          client.send({ t: 'deleted', reqId: msg.reqId, chatIds });
+        } finally {
+          this.deleting = false;
+        }
+        return;
+      }
       case 'send': {
         const chat = this.need(msg.chatId);
         // writing to an archived chat brings it back to the list
@@ -631,9 +651,136 @@ export class Hub implements ChatSink {
   }
 
   private requireIdle(chats: Chat[]) {
-    if (chats.some((chat) => ['starting', 'running', 'waiting'].includes(chat.summary.status) || chat.state.tasks.some((task) => task.status === 'running'))) {
+    if (chats.some((chat) => this.busy(chat))) {
       throw new Error('Сначала завершите активные задачи');
     }
+  }
+
+  private busy(c: Chat): boolean {
+    const s = c.summary.status;
+    return s === 'running' || s === 'starting' || s === 'waiting' || c.state.tasks.some((t) => t.status === 'running');
+  }
+
+  /**
+   * Delete a chat for good: the CLI session (adapter.remove), our metadata, the uploads only it used and its conversation
+   * folder (~/chat/…) when no other chat works there. Hidden rollback relatives (the original a rollback replaced, a rollback
+   * that was undone) are the same dialogue and go too. Returns the ids deleted.
+   */
+  private async deleteChat(id: string): Promise<string[]> {
+    const target = this.need(id);
+    const meta = store.allMeta();
+    const set = new Map<string, Chat>([[id, target]]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const [cid, c] of this.chats) {
+        if (set.has(cid) || !store.meta(cid).hidden) continue;
+        const m = store.meta(cid);
+        if ((m.rewoundFrom && set.has(m.rewoundFrom)) || [...set.keys()].some((k) => meta[k]?.rewoundFrom === cid)) {
+          set.set(cid, c);
+          grew = true;
+        }
+      }
+    }
+    this.requireIdle([...set.values()]);
+    // Codex refuses to delete a thread its forks still reference: say which ones, before anything is deleted
+    const forks = [...this.chats.values()].filter((c) => {
+      if (set.has(c.id) || c.agent !== 'codex') return false;
+      const m = store.meta(c.id);
+      return (m.forkOf && set.get(m.forkOf)?.agent === 'codex') || (m.rewoundFrom && set.get(m.rewoundFrom)?.agent === 'codex');
+    });
+    if (forks.length)
+      throw new Error(`Codex не даёт удалить чат, пока есть его ветки — сначала удалите их: ${forks.map((c) => `«${this.decorate(c.summary).title}»`).join(', ')}`);
+
+    // uploads: this dialogue's, minus those its other branches (forks copy the history) still show
+    const files = new Map<string, Set<string>>();
+    for (const c of set.values()) {
+      try {
+        await this.ensureLoaded(c);
+        files.set(c.id, uploadsOf(c));
+      } catch (e) {
+        log.warn(`delete ${c.id}: history not loaded, uploads kept`, e);
+      }
+    }
+    const keep = new Set<string>();
+    const family = new Set<string>(set.keys());
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const cid of this.chats.keys()) {
+        if (family.has(cid)) continue;
+        const m = store.meta(cid);
+        const linked = [m.forkOf, m.rewoundFrom].some((x) => x && family.has(x)) || [...family].some((k) => meta[k]?.forkOf === cid || meta[k]?.rewoundFrom === cid);
+        if (linked) {
+          family.add(cid);
+          grew = true;
+        }
+      }
+    }
+    for (const cid of family) {
+      const c = this.chats.get(cid);
+      if (!c || set.has(cid)) continue;
+      try {
+        await this.ensureLoaded(c);
+        for (const f of uploadsOf(c)) keep.add(f);
+      } catch {
+        for (const f of [...files.values()].flatMap((x) => [...x])) keep.add(f); // unknown: keep all
+      }
+    }
+
+    // children first: a rollback / fork before the chat it came from (Codex needs that order)
+    const left = new Map(set);
+    const done: Chat[] = [];
+    let failure: Error | null = null;
+    while (left.size) {
+      const next = [...left.values()].find((c) => ![...left.keys()].some((k) => k !== c.id && (meta[k]?.rewoundFrom === c.id || meta[k]?.forkOf === c.id))) ?? [...left.values()][0];
+      left.delete(next.id);
+      try {
+        this.requireIdle([next]);
+        this.deleted.add(next.id);
+        await this.adapters[next.agent].remove(next);
+        done.push(next);
+      } catch (e) {
+        this.deleted.delete(next.id);
+        left.set(next.id, next);
+        failure = new Error(`Не удалось удалить «${this.decorate(next.summary).title}»: ${(e as Error).message}`);
+        break;
+      }
+    }
+    for (const c of done) {
+      this.chats.delete(c.id);
+      store.forget(c.id);
+      this.lastNotify.delete(c.id);
+      this.pendingSummary.delete(c.id);
+      for (const cl of this.clients) {
+        cl.subs.delete(c.id);
+        if (cl.visible === c.id) cl.visible = null;
+      }
+      this.broadcast({ t: 'chatRemoved', chatId: c.id });
+    }
+    for (const c of left.values()) for (const f of files.get(c.id) ?? []) keep.add(f);
+    const gone = new Set<string>();
+    for (const c of done) for (const f of files.get(c.id) ?? []) if (!keep.has(f)) gone.add(f);
+    const nFiles = removeUploads(gone);
+    // the conversation folder: only when no chat is left in it (a handoff goes on in the same folder) and every list is known
+    const folders = new Set(done.filter((c) => this.decorate(c.summary).mode === 'chat').map((c) => c.cwd).filter(isOwnChatFolder));
+    for (const dir of folders) {
+      const users = [...this.chats.values()].filter((c) => c.cwd && (path.resolve(c.cwd) === path.resolve(dir) || path.resolve(c.cwd).startsWith(path.resolve(dir) + path.sep)));
+      if (users.length) {
+        log.info(`delete: folder ${dir} kept — still used by ${users.map((c) => c.id).join(', ')}`);
+        continue;
+      }
+      if (Object.keys(this.listErrors).length) {
+        log.warn(`delete: folder ${dir} kept — chat lists incomplete (${Object.keys(this.listErrors).join(', ')})`);
+        continue;
+      }
+      try {
+        removeChatFolder(dir);
+      } catch (e) {
+        log.warn(`delete: folder ${dir}`, e);
+      }
+    }
+    log.info(`deleted ${done.map((c) => c.id).join(', ') || '—'}; uploads ${nFiles}; folders ${[...folders].join(', ') || '—'}`);
+    if (failure) throw failure;
+    return done.map((c) => c.id);
   }
 
   private seen(id: string) {

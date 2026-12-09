@@ -103,6 +103,8 @@ async function api(hub: Hub, req: http.IncomingMessage, res: http.ServerResponse
         const chat = hub.peek(q.get('chatId') ?? '');
         const t = chat?.state.tasks.find((x) => x.id === q.get('taskId'));
         if (!t) throw new HttpError(404, 'task not found');
+        // ACP agents (agy, OpenCode): the output is in the command's card (it comes only when the command ends)
+        if (!t.outputFile && chat!.agent !== 'claude') return json(res, 200, { output: (t.toolItemId && chat!.tool(t.toolItemId)?.output) || '', file: '' });
         const file = t.outputFile ?? `/tmp/claude-${process.getuid?.() ?? 1000}/${chat!.cwd.replace(/[^a-zA-Z0-9]/g, '-')}/${chat!.nativeId}/tasks/${t.id}.output`;
         let output = '';
         try {

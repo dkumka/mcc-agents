@@ -44,6 +44,20 @@ try {
   assert.equal(store.meta('codex:one').taskStage, 'done');
   assert.equal(store.meta('codex:one').deleted, true);
   assert.equal(store.project(cwd).deleted, true);
+  const removed = [];
+  hub.adapters.codex.remove = async (c) => { removed.push(c.id); };
+  hub.peek('codex:two').loaded = true;
+  const request = { t: 'delete', reqId: 'purge', chatId: 'codex:two', confirm: 'two' };
+  await assert.rejects(hub.handle(client, { ...request, confirm: 'wrong' }));
+  hub.peek('codex:two').setSummary({ status: 'running' });
+  await assert.rejects(hub.handle(client, request));
+  assert.deepEqual(removed, []);
+  hub.peek('codex:two').setSummary({ status: 'idle' });
+  await hub.handle(client, request);
+  await hub.refresh();
+  assert.deepEqual(removed, ['codex:two']);
+  assert.equal(hub.peek('codex:two'), undefined);
+  assert.equal(fs.readFileSync(path.join(cwd, 'keep.txt'), 'utf8'), 'repository data');
   console.log('PASS: legacy metadata, independent chat/project archive, typed confirmation, busy protection, persistent deletion, repository preservation');
 } finally {
   flushStore();

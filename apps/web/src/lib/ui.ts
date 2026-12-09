@@ -36,6 +36,8 @@ interface UiState {
   fork: ForkRequest | null;
   /** «Продолжить в другом агенте» for this chat; `project` — «Перенести в проект» (a conversation goes on in a project folder). */
   handoff: { chatId: string; project?: boolean } | null;
+  /** «Удалить навсегда» — confirmation for this chat. */
+  remove: { chatId: string } | null;
   panel: PanelTab | null;
   /** Wrap long lines in the side panel (files, diffs). */
   wrap: boolean;
@@ -45,7 +47,7 @@ interface UiState {
   work: Record<ChatMode, boolean>;
 }
 
-let state: UiState = { fork: null, handoff: null, panel: null, wrap: true, panelFile: null, viewer: null, work: { chat: false, code: true } };
+let state: UiState = { fork: null, remove: null, handoff: null, panel: null, wrap: true, panelFile: null, viewer: null, work: { chat: false, code: true } };
 if (typeof window !== 'undefined') {
   state.wrap = localStorage.getItem('panelWrap') !== '0';
   try {

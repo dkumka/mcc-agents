@@ -485,6 +485,31 @@ export class CodexAdapter implements Adapter {
     await this.rpc.request('thread/unsubscribe', { threadId: chat.nativeId }).catch(() => {});
   }
 
+  /**
+   * `thread/delete`: Codex removes the rollout file, its rows in state/thread_history sqlite and the session_index name
+   * (checked 2026-12-08). Left by it: the shell environment snapshot `shell_snapshots/<id>.*.sh` — removed here.
+   */
+  async remove(chat: Chat) {
+    const tid = chat.nativeId;
+    if (this.loaded.has(tid)) {
+      this.loaded.delete(tid);
+      chat.loaded = false;
+      await this.rpc.request('thread/unsubscribe', { threadId: tid }).catch(() => {});
+    }
+    try {
+      await this.rpc.request('thread/delete', { threadId: tid }, 60_000);
+    } catch (e) {
+      const m = (e as Error).message;
+      if (/fork/i.test(m)) throw new Error('Codex не даёт удалить чат, пока есть его ветки (форки) — сначала удалите их');
+      throw e;
+    }
+    const snaps = path.join(process.env.CODEX_HOME ?? path.join(config.home, '.codex'), 'shell_snapshots');
+    try {
+      for (const n of fs.readdirSync(snaps)) if (n.startsWith(`${tid}.`)) fs.rmSync(path.join(snaps, n), { force: true });
+    } catch {}
+    log.info(`removed ${chat.id}`);
+  }
+
   // ------------------------------------------------------------ events
 
   private chatFor(p: Json): Chat | undefined {
