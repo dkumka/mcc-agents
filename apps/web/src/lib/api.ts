@@ -1,4 +1,5 @@
 import { toLogin } from '@/lib/auth';
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_MB } from '@mcc-agents/protocol';
 import type { AgentCapabilities, AgentKind, AttachedFile, DirEntry, GitStatus, ProjectInfo, VoiceRecord } from '@mcc-agents/protocol';
 
 /** /api/locate: does a path exist, and which files have the same name if not. */
@@ -56,6 +57,12 @@ export const api = {
 
 /** Upload any file for the agent (stored on the server, outside the project). XHR — for the progress bar. */
 export function uploadFile(file: File, onProgress?: (p: number) => void): { promise: Promise<AttachedFile>; abort: () => void } {
+  if (file.size > MAX_UPLOAD_BYTES) {
+    return {
+      promise: Promise.reject(new Error(`Файл больше ${MAX_UPLOAD_MB} МБ`)),
+      abort: () => {},
+    };
+  }
   const xhr = new XMLHttpRequest();
   const promise = new Promise<AttachedFile>((resolve, reject) => {
     xhr.open('POST', '/api/upload');
@@ -69,7 +76,7 @@ export function uploadFile(file: File, onProgress?: (p: number) => void): { prom
         body = JSON.parse(xhr.responseText);
       } catch {}
       if (xhr.status >= 200 && xhr.status < 300 && body.path) resolve(body as AttachedFile);
-      else reject(new Error(body.error ?? (xhr.status === 413 ? 'Файл слишком большой' : `Ошибка загрузки (${xhr.status})`)));
+      else reject(new Error(body.error ?? (xhr.status === 413 ? `Файл больше ${MAX_UPLOAD_MB} МБ` : `Ошибка загрузки (${xhr.status})`)));
     };
     xhr.onerror = () => reject(new Error('Нет связи с сервером'));
     xhr.onabort = () => reject(new Error('Отменено'));

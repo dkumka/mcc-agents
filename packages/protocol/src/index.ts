@@ -77,6 +77,10 @@ export interface ImageRef {
   name?: string;
 }
 
+/** Maximum size of a single uploaded attachment (POST /api/upload). */
+export const MAX_UPLOAD_MB = 200;
+export const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+
 /** A file the user attached: stored on the server, the agent gets its path. */
 export interface AttachedFile {
   path: string;

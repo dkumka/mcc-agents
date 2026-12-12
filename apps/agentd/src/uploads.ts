@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type http from 'node:http';
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_MB } from '@mcc-agents/protocol';
 import type { AttachedFile, SendPayload } from '@mcc-agents/protocol';
 import { config } from './config.ts';
 import { logger } from './log.ts';
@@ -14,7 +15,7 @@ const log = logger('uploads');
  * Kept forever: nothing deletes them automatically (the user removes them by hand if needed).
  */
 export const UPLOADS_DIR = path.join(config.dataDir, 'uploads');
-export const MAX_UPLOAD = 50 * 1024 * 1024;
+export const MAX_UPLOAD = MAX_UPLOAD_BYTES;
 
 function safeName(raw: string): string {
   const base = path.basename(raw.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f/]/g, '').trim();
@@ -25,7 +26,7 @@ function safeName(raw: string): string {
 }
 
 /** POST /api/upload — raw body, name in X-File-Name (URI-encoded). Streams to disk with a size cap. */
-export function handleUpload(req: http.IncomingMessage, res: http.ServerResponse) {
+export function handleUpload(req: http.IncomingMessage, res: http.ServerResponse, maxBytes = MAX_UPLOAD) {
   const reply = (status: number, body: unknown) => {
     if (res.headersSent) return;
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -38,14 +39,19 @@ export function handleUpload(req: http.IncomingMessage, res: http.ServerResponse
   } catch {
     return reply(403, { error: 'bad origin' });
   }
-  const declared = Number(req.headers['content-length'] ?? 0);
-  if (declared > MAX_UPLOAD) return reply(413, { error: `Файл больше ${MAX_UPLOAD / 1024 / 1024} МБ` });
   let name = 'file';
   try {
     name = safeName(decodeURIComponent(String(req.headers['x-file-name'] ?? 'file')));
   } catch {
     name = safeName(String(req.headers['x-file-name'] ?? 'file'));
   }
+  const limitLabel = maxBytes === MAX_UPLOAD ? `${MAX_UPLOAD_MB} МБ` : human(maxBytes);
+  const declared = Number(req.headers['content-length'] ?? 0);
+  if (declared > maxBytes) {
+    log.warn(`upload rejected ${name} (${declared} B > ${maxBytes} B)`);
+    return reply(413, { error: `Файл больше ${limitLabel}` });
+  }
+  req.socket.setTimeout(0);
   const day = new Date().toISOString().slice(0, 10);
   const dir = path.join(UPLOADS_DIR, day);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -53,23 +59,30 @@ export function handleUpload(req: http.IncomingMessage, res: http.ServerResponse
   const out = fs.createWriteStream(file, { mode: 0o600 });
   let size = 0;
   let failed = false;
+  let done = false;
   const fail = (status: number, msg: string) => {
-    if (failed) return;
+    if (failed || done) return;
     failed = true;
     out.destroy();
     fs.rm(file, { force: true }, () => {});
+    log.warn(`upload failed ${name} (${size}/${declared} B): ${status} ${msg}`);
     reply(status, { error: msg });
     req.resume();
   };
   req.on('data', (chunk: Buffer) => {
     size += chunk.length;
-    if (size > MAX_UPLOAD) fail(413, `Файл больше ${MAX_UPLOAD / 1024 / 1024} МБ`);
+    if (size > maxBytes) fail(413, `Файл больше ${limitLabel}`);
   });
+  req.on('aborted', () => fail(400, 'upload aborted'));
   req.on('error', () => fail(400, 'upload aborted'));
+  req.on('close', () => {
+    if (!req.complete && !done) fail(400, 'upload aborted');
+  });
   out.on('error', (e) => fail(500, e.message));
   req.pipe(out);
   out.on('finish', () => {
-    if (failed) return;
+    if (failed || !req.complete) return;
+    done = true;
     const f: AttachedFile = { path: file, name, size, mediaType: contentType(req.headers['content-type'], name) };
     log.info(`upload ${name} ${size} B`);
     reply(200, f);

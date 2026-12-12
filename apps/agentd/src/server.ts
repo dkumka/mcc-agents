@@ -231,6 +231,7 @@ export function startServer(hub: Hub) {
       if (local) return proxyUpgrade(req, socket as net.Socket, head);
       socket.destroy();
     });
+    srv.requestTimeout = 15 * 60_000;
     return srv;
   };
 

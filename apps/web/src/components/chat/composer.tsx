@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpIcon, BrainIcon, CheckIcon, ChevronDownIcon, CpuIcon, FileIcon, Loader2Icon, MicIcon, PaperclipIcon, ShieldIcon, SlashIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
 import { toast } from 'sonner';
+import { MAX_UPLOAD_MB } from '@mcc-agents/protocol';
 import type { AgentCapabilities, AttachedFile, ChatSettings, SendPayload } from '@mcc-agents/protocol';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { rawUrl } from '@/lib/files';
@@ -700,7 +701,7 @@ export function Composer({
           </button>
         )}
         <div className="flex items-center gap-0.5 px-1 pb-1.5 md:gap-1 md:px-1.5">
-          <Button type="button" variant="ghost" size="icon" className="size-9 shrink-0 text-muted-foreground" onClick={() => fileInput.current?.click()} aria-label="Прикрепить файлы" title="Прикрепить файлы (до 50 МБ)">
+          <Button type="button" variant="ghost" size="icon" className="size-9 shrink-0 text-muted-foreground" onClick={() => fileInput.current?.click()} aria-label="Прикрепить файлы" title={`Прикрепить файлы (до ${MAX_UPLOAD_MB} МБ)`}>
             <PaperclipIcon className="size-4" />
           </Button>
           <input
