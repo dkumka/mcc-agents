@@ -1,14 +1,14 @@
 'use client';
 
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownIcon, ChevronRightIcon, Loader2Icon, WorkflowIcon } from 'lucide-react';
-import type { ChatItem, ChatState, ToolItem } from '@mcc-agents/protocol';
+import type { ChatItem, ToolItem } from '@mcc-agents/protocol';
 import { canBranch } from '@/lib/format';
 import { FileBase, FileHints, Markdown, TaskPrompt } from '@/components/markdown';
 import { Button } from '@/components/ui/button';
 import { pathsNamed, touchedPaths } from '@/lib/files';
 import { extractQuestionsFromInput, isAskQuestionEcho } from '@/lib/questions';
-import { store } from '@/lib/store';
+import { store, type ChatViewState } from '@/lib/store';
 import { useUi } from '@/lib/ui';
 import { cn } from '@/lib/utils';
 import { MessageActions, NoticeLine, ThinkingBlock, ToolCard, UserBubble, isVisible } from './items';
@@ -48,7 +48,7 @@ const Item = memo(function Item({
   item: ChatItem;
   chatId: string;
   cwd: string;
-  tree: Map<string, ChatItem[]>;
+  tree?: Map<string, ChatItem[]>;
 }) {
   switch (item.kind) {
     case 'user':
@@ -65,7 +65,7 @@ const Item = memo(function Item({
     case 'notice':
       return <NoticeLine item={item} />;
     case 'tool': {
-      const kids = tree.get(item.id);
+      const kids = tree?.get(item.id);
       return (
         <ToolCard item={item as ToolItem} chatId={chatId} cwd={cwd} childCount={kids?.filter((k) => k.kind === 'tool').length}>
           {kids?.map((k) => (
@@ -222,30 +222,49 @@ function WorkGroup({ items, live, since, chatId, cwd, tree }: { items: ChatItem[
   );
 }
 
-export function MessageList({ state, footer }: { state: ChatState; footer?: React.ReactNode }) {
+const maxTop = (el: HTMLDivElement) => Math.max(0, el.scrollHeight - el.clientHeight);
+
+export function MessageList({ state, footer }: { state: ChatViewState; footer?: React.ReactNode }) {
   const { top, children: tree } = useTree(state.items);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const older = useRef<HTMLButtonElement>(null);
+  const anchor = useRef<{ node: HTMLElement; offset: number } | null>(null);
   const stick = useRef(true);
   const [showDown, setShowDown] = useState(false);
   const chatId = state.summary.id;
   const busy = state.summary.status === 'running' || state.summary.status === 'starting';
-  const workingSince = useMemo(() => {
-    for (let i = state.items.length - 1; i >= 0; i--) if (state.items[i].kind === 'user') return state.items[i].ts ?? Date.now();
-    return Date.now();
-  }, [state.items]);
+  const remaining = state.history?.remaining ?? 0;
+  const lastUser = useMemo(
+    () => state.items.findLast((it) => it.kind === 'user') ?? state.history?.lastUser,
+    [state.items, state.history],
+  );
 
   // Stick to the bottom while the answer streams in — unless the reader moved up.
-  // Any upward move (wheel, finger, keys, scrollbar) unsticks at once; while a finger is on the screen we never scroll
+  // Any upward move (wheel, finger, keys, scrollbar) unsticks at once; while a finger is on the screen we never follow
   // (on iOS a programmatic scroll also kills the momentum); it sticks again only when the reader comes back down to the
   // bottom, presses «Вниз» or sends a message.
   const touching = useRef(false);
   const lastTop = useRef(0);
-  const maxTop = (el: HTMLDivElement) => Math.max(0, el.scrollHeight - el.clientHeight);
-  const toBottom = (el: HTMLDivElement) => {
+  const toBottom = useCallback((el: HTMLDivElement) => {
     el.scrollTop = el.scrollHeight;
     lastTop.current = Math.min(el.scrollTop, maxTop(el));
-  };
+  }, []);
+
+  const firstId = top[0]?.id;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const first = content.current?.querySelector<HTMLElement>('[data-message]');
+    const prev = anchor.current;
+    if (prev && first !== prev.node && prev.node.isConnected) {
+      // Only count growth above the old first row. A simultaneous stream at the bottom
+      // or scrolling while the request was pending must not move the reader.
+      el.scrollTop += prev.node.offsetTop - prev.offset;
+      lastTop.current = el.scrollTop;
+    }
+    anchor.current = first ? { node: first, offset: first.offsetTop } : null;
+  }, [firstId]);
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -253,16 +272,19 @@ export function MessageList({ state, footer }: { state: ChatState; footer?: Reac
   });
 
   useEffect(() => {
-    stick.current = true;
-    const el = scroller.current;
-    if (el) toBottom(el);
-  }, [chatId]);
+    const button = older.current;
+    if (!button || state.loadingOlder) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) store.loadOlder(chatId);
+    }, { root: scroller.current, rootMargin: '300px 0px 0px' });
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [chatId, remaining, state.loadingOlder]);
 
   // a message of your own: back to the bottom
-  const lastUserId = useMemo(() => {
-    for (let i = state.items.length - 1; i >= 0; i--) if (state.items[i].kind === 'user') return state.items[i].id;
-    return null;
-  }, [state.items]);
+  const lastUserId = lastUser?.id;
+  const [openedAt] = useState(Date.now);
+  const workingSince = lastUser?.ts ?? openedAt;
   const seenUser = useRef(lastUserId);
   useEffect(() => {
     if (lastUserId === seenUser.current) return;
@@ -271,7 +293,7 @@ export function MessageList({ state, footer }: { state: ChatState; footer?: Reac
     setShowDown(false);
     const el = scroller.current;
     if (el) toBottom(el);
-  }, [lastUserId]);
+  }, [lastUserId, toBottom]);
 
   // keep pinned to the bottom when the viewport shrinks (mobile keyboard) or the content grows by itself
   useEffect(() => {
@@ -281,7 +303,7 @@ export function MessageList({ state, footer }: { state: ChatState; footer?: Reac
       if (stick.current && !touching.current) toBottom(el);
     });
     ro.observe(el);
-    // content can grow without a React render (content-visibility sizing, images, code highlighting)
+    // content can grow without a React render (images, code highlighting)
     if (content.current) ro.observe(content.current);
     const unstick = () => {
       if (el.scrollHeight > el.clientHeight) stick.current = false;
@@ -303,7 +325,7 @@ export function MessageList({ state, footer }: { state: ChatState; footer?: Reac
       el.removeEventListener('touchend', up);
       el.removeEventListener('touchcancel', up);
     };
-  }, []);
+  }, [toBottom]);
 
   const onScroll = () => {
     const el = scroller.current;
@@ -318,7 +340,7 @@ export function MessageList({ state, footer }: { state: ChatState; footer?: Reac
     setShowDown(dist > 80);
   };
 
-  const firstUserId = useMemo(() => state.items.find((i) => i.kind === 'user')?.id ?? null, [state.items]);
+  const firstUserId = useMemo(() => state.history?.firstUserId ?? state.items.find((i) => i.kind === 'user')?.id ?? null, [state.items, state.history]);
   const anyBusy = busy || state.summary.status === 'waiting';
   // Antigravity (ACP) has no fork / rewind
   const actions = useMemo(() => ({ chatId, firstUserId, busy: anyBusy, branching: canBranch(chatId) }), [chatId, firstUserId, anyBusy]);
@@ -341,7 +363,7 @@ export function MessageList({ state, footer }: { state: ChatState; footer?: Reac
 
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={scroller} onScroll={onScroll} className="scrollbar-thin h-full overflow-y-auto overscroll-contain">
+      <div ref={scroller} onScroll={onScroll} className="scrollbar-thin h-full overflow-y-auto overscroll-contain [overflow-anchor:none]">
         <TaskPrompt.Provider value={(text) => {
           const draft = crypto.randomUUID();
           localStorage.setItem(`draft:task:${draft}`, text);
@@ -350,16 +372,27 @@ export function MessageList({ state, footer }: { state: ChatState; footer?: Reac
         <FileBase.Provider value={state.summary.cwd}>
         <FileHints.Provider value={hints}>
         <MessageActions.Provider value={actions}>
-        <div ref={content} className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-3 pb-6 pt-4 md:px-6">
-          {top.length === 0 && !busy && <div className="py-16 text-center text-sm text-muted-foreground">Сообщений пока нет</div>}
+        <div ref={content} className="relative mx-auto flex w-full max-w-3xl flex-col gap-3 px-3 pb-6 pt-4 md:px-6">
+          {remaining > 0 && (
+            <Button
+              ref={older}
+              variant="ghost"
+              className="h-10 self-center text-xs text-muted-foreground"
+              disabled={state.loadingOlder}
+              onClick={() => store.loadOlder(chatId)}
+            >
+              {state.loadingOlder ? <><Loader2Icon className="size-3.5 animate-spin" />Загрузка…</> : 'Показать предыдущие сообщения'}
+            </Button>
+          )}
+          {top.length === 0 && !remaining && !busy && <div className="py-16 text-center text-sm text-muted-foreground">Сообщений пока нет</div>}
           {rows.map((r) =>
             r.kind === 'work' ? (
-              <div key={`work:${r.id}`} className="min-w-0">
+              <div key={`work:${r.id}`} data-message={r.id} className="min-w-0">
                 <WorkGroup items={r.items} live={liveFold && r === lastRow} since={workingSince} chatId={chatId} cwd={state.summary.cwd} tree={tree} />
               </div>
             ) : (
-              <div key={r.item.id} className={cn('min-w-0', r.item.kind === 'user' && 'mt-2')} style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }}>
-                <Item item={r.item} chatId={chatId} cwd={state.summary.cwd} tree={tree} />
+              <div key={r.item.id} data-message={r.item.id} className={cn('min-w-0', r.item.kind === 'user' && 'mt-2')}>
+                <Item item={r.item} chatId={chatId} cwd={state.summary.cwd} tree={tree.has(r.item.id) ? tree : undefined} />
               </div>
             ),
           )}
@@ -375,7 +408,7 @@ export function MessageList({ state, footer }: { state: ChatState; footer?: Reac
         <Button
           size="icon"
           variant="outline"
-          className="absolute bottom-3 left-1/2 size-9 -translate-x-1/2 rounded-full shadow-md"
+          className="absolute bottom-3 left-1/2 size-10 -translate-x-1/2 rounded-full shadow-md"
           onClick={() => {
             stick.current = true;
             setShowDown(false);

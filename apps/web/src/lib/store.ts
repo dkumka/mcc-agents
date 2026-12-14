@@ -1,6 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
+import { HISTORY_PAGE_SIZE } from '@mcc-agents/protocol';
 import { checkAuth } from '@/lib/auth';
 import { haptic, hapticTick } from '@/lib/native';
 import type {
@@ -10,7 +11,7 @@ import type {
   ChatItem,
   ChatMode,
   ChatSettings,
-  ChatState,
+  ChatSnapshot,
   ChatSummary,
   ClientMessage,
   Prefs,
@@ -35,12 +36,16 @@ export function modeOf(s: { route: Route; chats: Record<string, ChatSummary>; mo
   return s.mode;
 }
 
+export interface ChatViewState extends ChatSnapshot {
+  loadingOlder?: boolean;
+}
+
 interface State {
   connected: boolean;
   everConnected: boolean;
   chats: Record<string, ChatSummary>;
   limits: AgentLimits[];
-  states: Record<string, ChatState>;
+  states: Record<string, ChatViewState>;
   route: Route;
   prefs: PrefsState | null;
   /** Remembered mode; what is shown is modeOf(state). */
@@ -107,11 +112,12 @@ class Store {
     if (this.started || typeof window === 'undefined') return;
     this.started = true;
     this.set({ mode: storedMode() });
-    this.applyRoute(routeFromUrl(), false);
-    window.addEventListener('popstate', () => this.applyRoute(routeFromUrl(), false));
+    this.applyRoute(routeFromUrl());
+    window.addEventListener('popstate', () => this.applyRoute(routeFromUrl()));
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.hiddenAt = Date.now();
       this.sendVisible();
+      if (document.visibilityState === 'visible') this.wake();
     });
     window.addEventListener('focus', () => {
       this.sendVisible();
@@ -127,7 +133,7 @@ class Store {
     const url = urlFor(r);
     if (opts.replace) window.history.replaceState(null, '', url);
     else if (window.location.pathname + window.location.search !== url) window.history.pushState(null, '', url);
-    this.applyRoute(r, true);
+    this.applyRoute(r);
   }
 
   /** Open a panel address (`/?chat=…`, `/?new=1&…`) — commands from the Android app. */
@@ -136,10 +142,10 @@ class Store {
     if (u.origin !== window.location.origin) return;
     const url = u.pathname + u.search;
     if (window.location.pathname + window.location.search !== url) window.history.pushState(null, '', url);
-    this.applyRoute(routeFromUrl(), true);
+    this.applyRoute(routeFromUrl());
   }
 
-  private applyRoute(r: Route, _push: boolean) {
+  private applyRoute(r: Route) {
     const prev = this.state.route;
     if (prev.kind === 'chat' && (r.kind !== 'chat' || r.chatId !== prev.chatId)) this.unsubscribeChat(prev.chatId);
     this.set({ route: r });
@@ -190,6 +196,7 @@ class Store {
   // ------------------------------------------------------------ socket
 
   private connect() {
+    if (this.ws) return;
     clearTimeout(this.retryTimer); // wake() may get here before the scheduled retry: one socket, not two
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${window.location.host}/ws`);
@@ -198,7 +205,7 @@ class Store {
       this.retry = 500;
       this.lastHeard = Date.now();
       this.set({ connected: true, everConnected: true });
-      for (const id of this.subs) this.raw({ t: 'subscribe', chatId: id });
+      for (const id of this.subs) this.raw({ t: 'subscribe', chatId: id, paged: true, fromId: this.state.states[id]?.items[0]?.id });
       this.sendVisible();
     };
     ws.onmessage = (e) => {
@@ -210,6 +217,7 @@ class Store {
       }
     };
     ws.onclose = () => {
+      clearInterval(ping);
       this.ws = null;
       this.set({ connected: false });
       if (this.retry >= 2000) checkAuth();
@@ -321,18 +329,29 @@ class Store {
         this.set({ prefs: m.prefs });
         return;
       case 'snapshot': {
-        const map = new Map<string, number>();
-        m.state.items.forEach((it, i) => map.set(it.id, i));
-        this.idx[m.chatId] = map;
+        if (!this.subs.has(m.chatId)) return;
         this.pendingDeltas.delete(m.chatId);
-        this.setChatState(m.chatId, m.state);
+        this.replaceItems(m.chatId, m.state);
+        return;
+      }
+      case 'history': {
+        const st = this.state.states[m.chatId];
+        if (!this.subs.has(m.chatId) || !st?.loadingOlder || !st.history || st.items[0]?.id !== m.beforeId) return;
+        this.replaceItems(m.chatId, {
+          ...st,
+          items: [...m.items, ...st.items],
+          history: { ...st.history, remaining: m.remaining },
+          loadingOlder: false,
+        });
         return;
       }
       case 'item':
         this.flushDeltas();
-        this.applyItem(m.chatId, m.item);
+        this.applyItem(m.chatId, m.item, m.index);
         return;
       case 'delta': {
+        // A page arriving before the next animation frame already includes this delta.
+        if (!this.idx[m.chatId]?.has(m.itemId)) return;
         let per = this.pendingDeltas.get(m.chatId);
         if (!per) this.pendingDeltas.set(m.chatId, (per = new Map()));
         per.set(m.itemId, (per.get(m.itemId) ?? '') + m.text);
@@ -375,13 +394,22 @@ class Store {
     }
   }
 
-  private setChatState(id: string, st: ChatState) {
+  private replaceItems(id: string, st: ChatViewState) {
+    const map = new Map<string, number>();
+    st.items.forEach((it, i) => map.set(it.id, i));
+    this.idx[id] = map;
+    this.setChatState(id, st);
+  }
+
+  private setChatState(id: string, st: ChatViewState) {
     this.set({ states: { ...this.state.states, [id]: st } });
   }
 
-  private applyItem(chatId: string, item: ChatItem) {
+  private applyItem(chatId: string, item: ChatItem, index?: number) {
     const st = this.state.states[chatId];
     if (!st) return;
+    // An older tool may finish in the background. Its page will carry the latest result.
+    if (index !== undefined && index < (st.history?.remaining ?? 0)) return;
     const map = (this.idx[chatId] ??= new Map());
     const items = st.items.slice();
     const i = map.get(item.id);
@@ -419,15 +447,23 @@ class Store {
 
   subscribeChat(id: string) {
     this.subs.add(id);
-    this.send({ t: 'subscribe', chatId: id });
+    this.send({ t: 'subscribe', chatId: id, paged: true });
+  }
+
+  loadOlder(chatId: string) {
+    const st = this.state.states[chatId];
+    if (!this.subs.has(chatId) || !st?.history?.remaining || st.loadingOlder) return;
+    if (this.send({ t: 'history', chatId, beforeId: st.items[0].id })) {
+      this.setChatState(chatId, { ...st, loadingOlder: true });
+    }
   }
 
   unsubscribeChat(id: string) {
     this.subs.delete(id);
     this.send({ t: 'unsubscribe', chatId: id });
-    // keep the state cached for instant back-navigation, but drop very large ones
+    // Keep the first page for instant back-navigation, not a long scrollback.
     const st = this.state.states[id];
-    if (st && st.items.length > 400) {
+    if (st && (st.loadingOlder || st.items.length > HISTORY_PAGE_SIZE)) {
       const states = { ...this.state.states };
       delete states[id];
       delete this.idx[id];

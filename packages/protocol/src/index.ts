@@ -294,6 +294,17 @@ export interface ChatState {
   suggestion?: string;
 }
 
+export const HISTORY_PAGE_SIZE = 50;
+
+/** A window onto a chat. The daemon keeps the full ChatState for CLI operations. */
+export interface ChatSnapshot extends ChatState {
+  history?: {
+    remaining: number;
+    firstUserId?: string;
+    lastUser?: Pick<UserItem, 'id' | 'ts'>;
+  };
+}
+
 // ---------------------------------------------------------------- capabilities
 
 export interface ModelInfo {
@@ -414,7 +425,8 @@ export interface SendPayload {
 }
 
 export type ClientMessage =
-  | { t: 'subscribe'; chatId: ChatId }
+  | { t: 'subscribe'; chatId: ChatId; paged?: boolean; fromId?: string }
+  | { t: 'history'; chatId: ChatId; beforeId: string }
   | { t: 'unsubscribe'; chatId: ChatId }
   | { t: 'visible'; chatId: ChatId | null }
   | {
@@ -473,8 +485,9 @@ export type ServerMessage =
   | { t: 'chat'; chat: ChatSummary }
   | { t: 'chatRemoved'; chatId: ChatId }
   | { t: 'limits'; limits: AgentLimits[] }
-  | { t: 'snapshot'; chatId: ChatId; state: ChatState }
-  | { t: 'item'; chatId: ChatId; item: ChatItem }
+  | { t: 'snapshot'; chatId: ChatId; state: ChatSnapshot }
+  | { t: 'history'; chatId: ChatId; beforeId: string; items: ChatItem[]; remaining: number }
+  | { t: 'item'; chatId: ChatId; item: ChatItem; index?: number }
   | { t: 'delta'; chatId: ChatId; itemId: string; text: string }
   | { t: 'state'; chatId: ChatId; patch: Partial<Omit<ChatState, 'items' | 'summary'>> }
   | { t: 'created'; reqId: string; chatId: ChatId }

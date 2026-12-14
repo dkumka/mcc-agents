@@ -3,6 +3,7 @@ import type {
   Approval,
   BgTask,
   ChatItem,
+  ChatSnapshot,
   ChatState,
   ChatStatus,
   ChatSummary,
@@ -10,6 +11,7 @@ import type {
   ToolItem,
   Usage,
 } from '@mcc-agents/protocol';
+import { HISTORY_PAGE_SIZE } from '@mcc-agents/protocol';
 import { config } from './config.ts';
 
 export interface ChatSink {
@@ -93,7 +95,7 @@ export class Chat {
       this.state.items[i] = item;
     }
     this.touch();
-    if (!opts.silent) this.sink.toSubscribers(this, { t: 'item', chatId: this.id, item: wireItem(item) });
+    if (!opts.silent) this.sink.toSubscribers(this, { t: 'item', chatId: this.id, item: wireItem(item), index: i });
   }
 
   /** Merge fields into an existing item (no-op if missing). */
@@ -113,7 +115,8 @@ export class Chat {
       it.output = (it.output ?? '') + text;
       if (before > config.inlineOutputMax) return; // already truncated on the wire
       if (it.output.length > config.inlineOutputMax) {
-        this.sink.toSubscribers(this, { t: 'item', chatId: this.id, item: wireItem(it) });
+        this.pending.delete(id);
+        this.sink.toSubscribers(this, { t: 'item', chatId: this.id, item: wireItem(it), index: this.idx.get(id) });
         return;
       }
     } else return;
@@ -209,8 +212,37 @@ export class Chat {
     this.sink.turnFinished(this, outcome);
   }
 
-  snapshot(): ChatState {
+  private page(end: number, from?: number) {
+    // Flush before copying: the page already contains every pending character.
     this.flushDeltas();
-    return { ...this.state, items: this.state.items.map(wireItem) };
+    const items = this.state.items;
+    let start = Math.max(0, Math.min(end - HISTORY_PAGE_SIZE, from ?? end));
+    // Keep subagent steps inside their tool card, including nested calls.
+    for (let i = end - 1; i >= start && start > 0; i--) {
+      const parent = items[i].parentId;
+      if (parent) start = Math.min(start, this.idx.get(parent) ?? start);
+    }
+    return { items: items.slice(start, end).map(wireItem), remaining: start };
+  }
+
+  historyBefore(beforeId: string) {
+    const end = this.idx.get(beforeId);
+    return end === undefined ? null : this.page(end);
+  }
+
+  snapshot(paged = false, fromId?: string): ChatSnapshot {
+    const all = this.state.items;
+    const { items, remaining } = this.page(all.length, paged ? (fromId ? this.idx.get(fromId) : undefined) : 0);
+    if (!remaining) return { ...this.state, items };
+    const last = all.findLast((it) => it.kind === 'user');
+    return {
+      ...this.state,
+      items,
+      history: {
+        remaining,
+        firstUserId: all.find((it) => it.kind === 'user')?.id,
+        lastUser: last && { id: last.id, ts: last.ts },
+      },
+    };
   }
 }

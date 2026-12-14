@@ -428,7 +428,21 @@ export class Hub implements ChatSink {
         } catch (e) {
           chat.state.error = `Не удалось загрузить историю: ${(e as Error).message}`;
         }
-        if (client.subs.has(chat.id)) client.send({ t: 'snapshot', chatId: chat.id, state: { ...chat.snapshot(), summary: this.decorate(chat.summary) } });
+        if (client.subs.has(chat.id)) {
+          const state = chat.snapshot(msg.paged, msg.fromId);
+          client.send({ t: 'snapshot', chatId: chat.id, state: { ...state, summary: this.decorate(chat.summary) } });
+        }
+        return;
+      }
+      case 'history': {
+        if (!client.subs.has(msg.chatId)) return;
+        const chat = this.need(msg.chatId);
+        if (chat.loading) await chat.loading.catch(() => {});
+        if (!client.subs.has(chat.id)) return;
+        const page = chat.historyBefore(msg.beforeId);
+        if (page) client.send({ t: 'history', chatId: chat.id, beforeId: msg.beforeId, ...page });
+        // A CLI reload can replace item ids. Never splice two different transcripts.
+        else client.send({ t: 'snapshot', chatId: chat.id, state: { ...chat.snapshot(true), summary: this.decorate(chat.summary) } });
         return;
       }
       case 'unsubscribe':
