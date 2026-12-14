@@ -133,7 +133,7 @@ export function autoMode(caps: AgentCapabilities): string | undefined {
 /**
  * Every new chat (Код, Чат, «Продолжить в другом агенте») starts with the model + effort chosen last time for this agent —
  * agentd keeps it (`lastSettings`, any device) and serves it as `caps.defaults`; where nothing was chosen yet — the agent's
- * defaults (Claude Opus 5.5 / Codex GPT-6.2 Astra / OpenCode DeepSeek V4.1 Flash at «high», Antigravity Gemini 4 Neon).
+ * defaults (Claude Opus 5.5 / Codex GPT-6.3 Astra / OpenCode DeepSeek V4.1 Flash at «high», Antigravity Gemini 4 Neon).
  * Permissions: always «Авто».
  */
 export function newChatSettings(caps: AgentCapabilities): ChatSettings {

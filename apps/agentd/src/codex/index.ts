@@ -696,7 +696,11 @@ export class CodexAdapter implements Adapter {
           defaultEffort: m.defaultReasoningEffort ?? undefined,
           isDefault: !!m.isDefault,
         }));
-      const def = models.find((m) => m.id === 'gpt-6.2-astra') ?? models.find((m) => m.isDefault) ?? models[0];
+      const def =
+        models.find((m) => m.id === 'gpt-6.3-astra') ??
+        models.find((m) => m.id === 'gpt-6.2-astra') ??
+        models.find((m) => m.isDefault) ??
+        models[0];
       const effort = def?.efforts.includes('high') ? 'high' : def?.defaultEffort;
       const caps: AgentCapabilities = {
         agent: 'codex',

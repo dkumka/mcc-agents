@@ -72,9 +72,9 @@ function detectPopup(text: string, caret: number): Popup {
   return null;
 }
 
-const EFFORT_LABEL: Record<string, string> = { low: 'Низкий', medium: 'Средний', high: 'Высокий', xhigh: 'Очень высокий', max: 'Максимум', ultra: 'Ультра', minimal: 'Минимальный' };
+const EFFORT_LABEL: Record<string, string> = { low: 'Низкий', medium: 'Средний', high: 'Высокий', xhigh: 'Очень высокий', max: 'Максимум', ultra: 'Ультра', persistent: 'Настойчивый', minimal: 'Минимальный' };
 /** Phone: the chips share one row with 📎, 🎤 and «Отправить» — short labels, no chevrons. */
-const EFFORT_SHORT: Record<string, string> = { low: 'Низк.', medium: 'Сред.', high: 'Выс.', xhigh: 'Оч. выс.', max: 'Макс.', ultra: 'Ультра', minimal: 'Мин.' };
+const EFFORT_SHORT: Record<string, string> = { low: 'Низк.', medium: 'Сред.', high: 'Выс.', xhigh: 'Оч. выс.', max: 'Макс.', ultra: 'Ультра', persistent: 'Настойч.', minimal: 'Мин.' };
 const MODE_SHORT: Record<string, string> = {
   default: 'Спрос',
   untrusted: 'Спрос',

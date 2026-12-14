@@ -1,6 +1,6 @@
 # Состояние проекта
 
-Обновлено: 2026-12-12.
+Обновлено: 2026-12-14.
 
 ## Готово (v0.1)
 
@@ -691,3 +691,7 @@ Chromium 375/402/1440 для меню, переименования, pin, ста
   - В демоне `srv.requestTimeout` увеличен с 5 до 15 минут для медленных мобильных сетей, на время потоковой записи вложения снимается таймаут сокета, добавлены логирование причин отказа/обрыва (`upload rejected`, `upload failed`) в журнал `mcc-agentd` и гарантированная очистка недокачанного файла при обрыве соединения (`!req.complete`).
   - В `mcc-server` (`deploy/mcc-nginx.conf`, `server/mcc-nginx.conf`, `deploy/release-agents-preview.sh`) для `agents.mcc.klemid.ru` лимит `client_max_body_size` увеличен с `60m` до `210m`, добавлен `location = /api/upload` с потоковой передачей в `agentd.sock` без двойной буферизации на диск (`proxy_http_version 1.1`, `proxy_request_buffering off`, таймауты `300s`).
   - Проверены: `npm run typecheck`, `npm test` (43 проверки, включая новые тесты `tests/uploads.test.ts` на лимит 200 МБ, потоковое переполнение и обрыв соединения), 4 штатных скрипта выкатки, ESLint, изолированная сборка Next.js и `nginx -t` на кандидате рабочего конфига. Выкатка выполняется из SSH одной командой `sudo bash /home/klemid/dev/mcc/mcc-server/deploy/release-agents-preview.sh` после завершения активных задач.
+
+### v0.21 (2026-12-14)
+
+- Из serzhb/mcc-agents (3874d9a, 024a937): для нового чата Codex без сохранённого выбора панель предпочитает GPT-6.3 Astra, когда CLI предлагает её. Далее выбирается GPT-6.2 Astra либо модель по умолчанию CLI. Уровень persistent подписан «Настойчивый». На этом VPS действующий app-server пока предлагает GPT-6.2 Astra; настройки разрешений MCC сохранены.
