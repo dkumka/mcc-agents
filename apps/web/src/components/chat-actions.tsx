@@ -11,7 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { setArchived } from '@/lib/archive';
 import { canForkWhole } from '@/lib/format';
-import { store } from '@/lib/store';
+import { store, useStore } from '@/lib/store';
 import { ui } from '@/lib/ui';
 import { cn } from '@/lib/utils';
 
@@ -79,13 +79,15 @@ function sendAction(message: Parameters<typeof store.send>[0]) {
 type ChatAction = { label: string; run: () => void; disabled?: boolean; destructive?: boolean } | 'separator';
 
 /** One list for both the «⋯» menu and the phone's long-press sheet. */
-function chatActionList(chat: ChatSummary, rename: () => void, remove: () => void): ChatAction[] {
-  const busy = chat.status === 'running' || chat.status === 'starting' || chat.status === 'waiting';
+function chatActionList(chat: ChatSummary, hasRunningTasks: boolean, rename: () => void, remove: () => void): ChatAction[] {
+  const busy = chat.status === 'running' || chat.status === 'starting' || chat.status === 'waiting' || hasRunningTasks;
+  const imported = chat.agent === 'imported';
   return [
     { label: 'Переименовать', run: rename },
     { label: chat.pinned ? 'Открепить' : 'Закрепить', run: () => store.meta(chat.id, { pinned: !chat.pinned }) },
+    { label: 'Перенести в проект…', disabled: busy, run: () => ui.set({ handoff: { chatId: chat.id, project: true } }) },
     ...(canForkWhole(chat.id) ? [{ label: 'Форк чата…', disabled: busy, run: () => ui.set({ fork: { chatId: chat.id } }) }] : []),
-    { label: 'Продолжить в другом агенте…', disabled: busy, run: () => ui.set({ handoff: { chatId: chat.id } }) },
+    ...(!imported ? [{ label: 'Продолжить в другом агенте…', disabled: busy, run: () => ui.set({ handoff: { chatId: chat.id } }) }] : []),
     'separator',
     { label: `В работе ${chat.taskStage === 'in-progress' ? '✓' : ''}`, run: () => store.meta(chat.id, { taskStage: 'in-progress' }) },
     { label: `Готово ${chat.taskStage === 'done' ? '✓' : ''}`, run: () => store.meta(chat.id, { taskStage: 'done' }) },
@@ -110,7 +112,8 @@ export function ChatActions({
 }) {
   const [rename, setRename] = useState(false);
   const [remove, setRemove] = useState(false);
-  const actions = chatActionList(chat, () => setRename(true), () => setRemove(true));
+  const hasRunningTasks = useStore((s) => !!s.states[chat.id]?.tasks.some((t) => t.status === 'running'));
+  const actions = chatActionList(chat, hasRunningTasks, () => setRename(true), () => setRemove(true));
   return <>
     {sheet ? (
       <Sheet open={sheet.open} onOpenChange={sheet.onOpenChange}>

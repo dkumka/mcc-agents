@@ -221,6 +221,7 @@ class Store {
       clearInterval(ping);
       this.ws = null;
       this.set({ connected: false });
+      this.failWaiting('Соединение с сервером прервано');
       if (this.retry >= 2000) checkAuth();
       this.retryTimer = window.setTimeout(() => this.connect(), this.retry);
       this.retry = Math.min(this.retry * 2, 8000);
@@ -255,6 +256,14 @@ class Store {
     }, 2500);
   }
 
+  /** Reject any pending request-response calls when the socket drops (a new socket won't receive their replies). */
+  private failWaiting(reason: string) {
+    for (const [reqId, cb] of this.waitingCreate) {
+      this.waitingCreate.delete(reqId);
+      cb(null, reason);
+    }
+  }
+
   /** Drop the current socket without waiting for it to close and connect again (subscriptions are resent on open). */
   private reconnect() {
     const ws = this.ws;
@@ -266,6 +275,7 @@ class Store {
       } catch {}
     }
     this.ws = null;
+    this.failWaiting('Соединение с сервером прервано');
     this.retry = 500;
     this.connect();
   }
@@ -541,13 +551,20 @@ class Store {
   }
 
   /**
-   * Continue `chatId` in another agent: a new chat whose first message carries the history as a file.
+   * Continue `chatId` in another agent or move it to another project: a new chat whose first message carries the history as a file.
    * An imported chat: `go.message` — the user's next message, `go.cwd` — the project (code chats).
    */
-  handoff(chatId: string, agent: AgentKind, settings: ChatSettings, note?: string, go?: { cwd?: string; message?: SendPayload }): Promise<string> {
-    const reqId = Math.random().toString(36).slice(2);
+  handoff(
+    chatId: string,
+    agent: AgentKind,
+    settings: ChatSettings,
+    note?: string,
+    go?: { cwd?: string; message?: SendPayload; reqId?: string },
+  ): Promise<string> {
+    const reqId = go?.reqId || Math.random().toString(36).slice(2);
     return new Promise((resolve, reject) => {
-      if (!this.send({ t: 'handoff', reqId, chatId, agent, settings, note, ...go })) return reject(new Error('Нет соединения с сервером'));
+      if (!this.send({ t: 'handoff', reqId, chatId, agent, settings, note, cwd: go?.cwd, message: go?.message }))
+        return reject(new Error('Нет соединения с сервером'));
       const timer = setTimeout(() => {
         this.waitingCreate.delete(reqId);
         reject(new Error('Сервер не ответил'));
@@ -557,7 +574,7 @@ class Store {
         if (id) {
           this.subs.add(id);
           resolve(id);
-        } else reject(new Error(err ?? 'Не удалось продолжить в другом агенте'));
+        } else reject(new Error(err ?? 'Не удалось выполнить перенос'));
       });
     });
   }

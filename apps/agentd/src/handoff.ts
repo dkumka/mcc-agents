@@ -142,12 +142,17 @@ export async function transcript(chat: Chat, title: string, cwd = chat.cwd): Pro
   const total = items.reduce((n, it) => n + (it.kind === 'assistant' || it.kind === 'user' ? it.text.length : 200), 0);
   const shorten = total > SOFT_LIMIT ? new Set(answers.slice(0, -KEEP_FULL_ANSWERS)) : new Set<number>();
 
+  const movedProject = !imp && !talk && !!cwd && !!chat.cwd && path.resolve(cwd) !== path.resolve(chat.cwd);
+  const promotedTalk = !imp && talk && !!cwd && !!chat.cwd && path.resolve(cwd) !== path.resolve(chat.cwd);
   const out: string[] = [];
   if (imp) {
     out.push(`# Импортированный разговор: «${title}»`);
     out.push('');
     out.push(`- Откуда: ${chatLabel(chat.summary)}${chat.summary.model ? `, модель \`${chat.summary.model}\`` : ''}`);
     if (imp.cwd) out.push(`- Папка там: \`${imp.cwd}\` — пути в истории с того компьютера`);
+    if (chat.cwd && cwd && path.resolve(chat.cwd) !== path.resolve(cwd)) {
+      out.push(`- Прежний проект в панели: \`${chat.cwd}\``);
+    }
     if (cwd) out.push(`- Папка здесь: \`${cwd}\``);
     out.push(`- Разговор шёл: ${new Date(chat.summary.createdAt).toLocaleString('ru-RU')} — ${new Date(chat.summary.updatedAt).toLocaleString('ru-RU')}`);
     out.push(`- Импортирован: ${new Date(imp.importedAt).toLocaleString('ru-RU')}`);
@@ -155,7 +160,15 @@ export async function transcript(chat: Chat, title: string, cwd = chat.cwd): Pro
     out.push(`# Разговор из ${agent}: «${title}»`);
     out.push('');
     out.push(`- Агент: ${agent}${chat.state.settings.model ? `, модель \`${chat.state.settings.model}\`` : ''}`);
-    out.push(`- Папка: \`${chat.cwd}\``);
+    if (movedProject) {
+      out.push(`- Прежняя папка (ошибочный проект): \`${chat.cwd}\` — пути, команды и правки в истории относились к ней`);
+      out.push(`- Новая рабочая папка: \`${cwd}\``);
+    } else if (promotedTalk) {
+      out.push(`- Папка беседы: \`${chat.cwd}\``);
+      out.push(`- Целевой проект: \`${cwd}\``);
+    } else {
+      out.push(`- Папка: \`${chat.cwd}\``);
+    }
     out.push(`- Чат: \`${chat.id}\``);
     out.push(`- Передан: ${new Date().toLocaleString('ru-RU')}`);
   }
@@ -163,7 +176,11 @@ export async function transcript(chat: Chat, title: string, cwd = chat.cwd): Pro
   out.push(
     'Ниже весь разговор по порядку. Сообщения пользователя и ответы агента — как были. Действия агента — кратко: команды с кодом ' +
       `выхода (вывод — только у упавших и у последних ${LAST_OUTPUTS}), изменённые файлы с числом строк (сами изменения — ` +
-      (imp ? 'делались на том компьютере), ' : 'на диске, смотри `git diff`), ') +
+      (imp
+        ? 'делались на том компьютере), '
+        : movedProject
+          ? `относились к прежней папке \`${chat.cwd}\`, а не к новой папке \`${cwd}\`), `
+          : 'на диске, смотри `git diff`), ') +
       'прочитанное и поиски. Размышления агента не включены.',
   );
   out.push('');
@@ -204,7 +221,7 @@ export async function transcript(chat: Chat, title: string, cwd = chat.cwd): Pro
     }
   });
   if (imp && !cwd) return out.join('\n').replace(/\n{3,}/g, '\n\n') + '\n';
-  out.push('', imp ? '## Проект здесь сейчас' : '## Состояние на момент передачи', '');
+  out.push('', imp ? '## Проект здесь сейчас' : movedProject || promotedTalk ? '## Целевой проект сейчас' : '## Состояние на момент передачи', '');
   const todos = imp ? '' : todosBlock(chat.state.todos);
   if (todos) out.push(todos);
   const g = await gitState(cwd);
@@ -229,6 +246,50 @@ export function promoteMessage(from: AgentKind, title: string, chatDir: string, 
     `прочитай его целиком. Файлы, созданные в беседе, лежат в \`${chatDir}\` — бери оттуда, если понадобятся.\n\n` +
     'Сейчас: коротко напиши, о чём была беседа, что из неё относится к этому проекту и что, по-твоему, нужно сделать. ' +
     'Потом жди моей команды: ничего не меняй и не запускай, пока я не скажу.';
+  if (note?.trim()) s += `\n\n${note.trim()}`;
+  return s;
+}
+
+/**
+ * «Перенести в проект» for a chat started in the wrong project (or an imported chat moved into a project):
+ * gives the agent the new working directory, warns about stale paths/changes from the previous folder, and makes it
+ * explicit that files, commits and worktrees in the previous folder must NOT be moved or modified without separate approval.
+ */
+export function moveProjectMessage(
+  from: Pick<ChatSummary, 'agent' | 'imported'>,
+  title: string,
+  fromCwd: string,
+  targetCwd: string,
+  note?: string,
+): string {
+  const source = chatLabel(from);
+  const prevCwd = fromCwd || (from.agent === 'imported' ? from.imported?.cwd ?? '' : '');
+  const intro = fromCwd
+    ? `Переносим задачу «${title}» из ${source} в правильную рабочую папку \`${targetCwd}\` (ранее чат ошибочно шёл в \`${fromCwd}\`).`
+    : prevCwd
+      ? `Переносим задачу «${title}» из ${source} в проект \`${targetCwd}\` (в исходной истории фигурировала папка \`${prevCwd}\`).`
+      : `Переносим задачу «${title}» из ${source} в проект \`${targetCwd}\`.`;
+  const rules = [
+    `- Твоя текущая и правильная рабочая папка — \`${targetCwd}\`. Дальше работай только в ней.`,
+  ];
+  if (prevCwd) {
+    rules.push(
+      `- В истории могут встречаться пути, команды, файлы, коммиты или worktree из прежней папки \`${prevCwd}\`. Не путай их с текущим проектом \`${targetCwd}\`.`,
+    );
+  }
+  if (fromCwd) {
+    rules.push(
+      `- Файлы, коммиты и worktree исходного проекта \`${fromCwd}\` НЕ перемещались автоматически. Перенос контекста разговора сам по себе не даёт разрешения перемещать, копировать или менять их — для этого требуется отдельное решение пользователя.`,
+    );
+  }
+  let s =
+    `${intro} Вся история прежнего разговора — в приложенном файле: прочитай его целиком.\n\n` +
+    `Важно:\n${rules.join('\n')}\n\n` +
+    `Сейчас: коротко перескажи суть задачи и договорённости из истории, сверься с состоянием целевой папки \`${targetCwd}\`` +
+    (fromCwd
+      ? ` и, если в истории упоминались файлы, коммиты или worktree из прежней папки \`${fromCwd}\`, отдельно отметь это и спроси, как с ними поступить.`
+      : '.') +
+    ' Потом жди моей команды: ничего не меняй и не запускай, пока я не скажу.';
   if (note?.trim()) s += `\n\n${note.trim()}`;
   return s;
 }

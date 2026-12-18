@@ -11,7 +11,17 @@ import { store } from '@/lib/store';
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/;
 
 /** «Новый проект»: a folder in ~/dev (optionally a git repo), then a new chat in it. */
-export function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (v: boolean) => void; onCreated?: (path: string) => void }) {
+export function NewProjectDialog({
+  open,
+  onOpenChange,
+  onCreated,
+  description = 'Папка в ~/dev — сразу после создания откроется новый чат в ней.',
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  onCreated?: (path: string) => void;
+  description?: string;
+}) {
   const [name, setName] = useState('');
   const [git, setGit] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -49,7 +59,7 @@ export function NewProjectDialog({ open, onOpenChange, onCreated }: { open: bool
           <DialogTitle className="flex items-center gap-2">
             <FolderPlusIcon className="size-5" /> Новый проект
           </DialogTitle>
-          <DialogDescription>Папка в ~/dev — сразу после создания откроется новый чат в ней.</DialogDescription>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <form
           className="space-y-3"

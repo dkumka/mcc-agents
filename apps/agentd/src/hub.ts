@@ -24,7 +24,7 @@ import { CHAT_ROOT, isChatDir, newChatDir } from './chat-dirs.ts';
 import { config } from './config.ts';
 import { logger } from './log.ts';
 import { isOwnChatFolder, removeChatFolder, removeUploads, uploadsOf } from './delete.ts';
-import { promoteMessage, chatLabel, continueNote, handoffFile, handoffMessage } from './handoff.ts';
+import { promoteMessage, moveProjectMessage, chatLabel, continueNote, handoffFile, handoffMessage } from './handoff.ts';
 import { IMPORTED_READ_ONLY } from './imported/format.ts';
 import { store, type ChatMeta } from './store.ts';
 import { TelegramBridge, escapeHtml } from './telegram.ts';
@@ -34,6 +34,32 @@ import { cleanupModel, getLocalVoiceReady, openrouterKey, refreshLocalVoiceReady
 import { CLEANUP_MODELS, VOICE_MODELS } from '@mcc-agents/protocol';
 
 const log = logger('hub');
+
+function canonicalPath(p: string): string {
+  const abs = path.resolve(p);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function requireProjectDir(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('Выберите папку проекта');
+  const dir = path.resolve(trimmed);
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(dir);
+  } catch {
+    throw new Error(`папка проекта не найдена: ${dir}`);
+  }
+  if (!st.isDirectory()) throw new Error(`указанный путь не является папкой: ${dir}`);
+  if (isChatDir(dir) || canonicalPath(dir) === canonicalPath(CHAT_ROOT)) {
+    throw new Error('Выберите папку проекта, а не папку бесед');
+  }
+  return dir;
+}
 
 export interface Adapter {
   readonly agent: ChatAgent;
@@ -80,6 +106,10 @@ export class Hub implements ChatSink {
   /** Deleted for good: a list fetched before the deletion must not bring them back. */
   private deleting = false;
   private deleted = new Set<string>();
+  /** Prevent concurrent duplicate handoffs/moves for the same chat. */
+  private handoffsInFlight = new Set<string>();
+  /** Short-lived reqId → created chatId cache for idempotent retry after transient disconnect. */
+  private recentHandoffs = new Map<string, { chatId: string; at: number }>();
   readonly tg = new TelegramBridge();
   readonly tga: TgApprovals;
 
@@ -435,7 +465,7 @@ export class Hub implements ChatSink {
     };
   }
 
-  /** A new chat: prepare the CLI session, show it, send the first message. Returns the chat id. */
+  /** A new chat: prepare the CLI session, show it, send the first message. Returns the chat id and any send error. */
   private async startChat(
     client: Client,
     o: {
@@ -449,7 +479,7 @@ export class Hub implements ChatSink {
       title?: string;
       meta?: Partial<ChatMeta>;
     },
-  ): Promise<string> {
+  ): Promise<{ id: string; sendError?: Error }> {
     const adapter = this.adapters[o.agent];
     const settings: ChatSettings = { ...o.settings };
     const nativeId = await adapter.prepare(o.cwd, settings);
@@ -474,13 +504,15 @@ export class Hub implements ChatSink {
     client.send({ t: 'snapshot', chatId: id, state: { ...chat.snapshot(), summary: this.decorate(chat.summary) } });
     const uuid = randomUUID();
     chat.upsert(this.userItem(uuid, o.shown ?? o.message));
+    let sendError: Error | undefined;
     try {
       await adapter.send(chat, { ...o.message, text: textWithFiles(o.message), files: undefined }, uuid, true);
     } catch (e) {
-      chat.notice('error', (e as Error).message);
+      sendError = e as Error;
+      chat.notice('error', sendError.message);
       chat.setStatus('error');
     }
-    return id;
+    return { id, sendError };
   }
 
   async handle(client: Client, msg: ClientMessage) {
@@ -543,37 +575,90 @@ export class Hub implements ChatSink {
         return;
       }
       case 'handoff': {
+        const now = Date.now();
+        for (const [k, v] of this.recentHandoffs) if (now - v.at > 5 * 60_000) this.recentHandoffs.delete(k);
+        const cached = msg.reqId ? this.recentHandoffs.get(msg.reqId) : undefined;
+        if (cached && this.chats.has(cached.chatId)) {
+          client.subs.add(cached.chatId);
+          client.send({ t: 'created', reqId: msg.reqId, chatId: cached.chatId });
+          return;
+        }
         const src = this.need(msg.chatId);
         if (src.summary.status === 'running' || src.summary.status === 'starting' || src.summary.status === 'waiting')
           throw new Error('Агент ещё работает — дождитесь конца ответа или остановите его');
-        if (src.agent === 'imported') {
-          await this.continueImported(client, src, msg);
-          return;
+        if (src.state.tasks.some((t) => t.status === 'running'))
+          throw new Error('В чате ещё идут фоновые задачи — дождитесь их завершения или остановите их');
+        if (src.state.busyElsewhere)
+          throw new Error('Сессия открыта в другом процессе — закройте его, прежде чем переносить чат');
+        if (this.handoffsInFlight.has(src.id))
+          throw new Error('Перенос этого чата уже выполняется — дождитесь завершения');
+        this.handoffsInFlight.add(src.id);
+        try {
+          if (src.agent === 'imported' && (msg.message || !msg.cwd)) {
+            await this.continueImported(client, src, msg);
+            return;
+          }
+          const isImported = src.agent === 'imported';
+          const fromTalk = !isImported && isChatDir(src.cwd);
+          if (!msg.cwd && (!src.cwd || !fs.existsSync(src.cwd))) throw new Error(`папка чата не найдена: ${src.cwd}`);
+          const cwd = msg.cwd ? requireProjectDir(msg.cwd) : src.cwd;
+          const movingProject = !!msg.cwd && (isImported ? (src.summary.mode ?? 'code') === 'code' : !fromTalk);
+          if (movingProject && src.cwd && canonicalPath(cwd) === canonicalPath(src.cwd)) {
+            throw new Error('Чат уже находится в этом проекте — выберите другую папку');
+          }
+          // the history comes from disk (Claude .jsonl / Codex turns / agy session/load / imported json): the old agent's limits are not spent
+          await this.ensureLoaded(src);
+          const title = this.decorate(src.summary).title;
+          const srcMeta = store.meta(src.id);
+          const file = await handoffFile(src, title, cwd);
+          const prevProject = msg.cwd ? { ...store.project(cwd) } : null;
+          const unarchivedProject = !!msg.cwd && (!!prevProject?.deleted || !!prevProject?.archived);
+          if (unarchivedProject) store.setProject(cwd, { deleted: false, archived: false });
+          const nextMeta: Partial<ChatMeta> = {
+            handoffFrom: src.id,
+            ...(msg.cwd && srcMeta.pinned ? { pinned: true } : {}),
+            ...(msg.cwd && srcMeta.taskStage ? { taskStage: srcMeta.taskStage } : {}),
+          };
+          const text = msg.cwd
+            ? fromTalk && !isImported
+              ? promoteMessage(src.agent, title, src.cwd, cwd, msg.note)
+              : moveProjectMessage(src.summary, title, src.cwd, cwd, msg.note)
+            : handoffMessage(src.agent as AgentKind, title, src.cwd, msg.note);
+          log.info(`${movingProject ? 'move-project' : 'handoff'} ${src.id} → ${msg.agent} in ${cwd} (${src.state.items.length} items, ${file.size} B)`);
+          let res: { id: string; sendError?: Error };
+          try {
+            res = await this.startChat(client, {
+              reqId: msg.reqId,
+              agent: msg.agent,
+              cwd, // a conversation (~/chat/…) goes on in its own folder too, unless moved to a project
+              settings: msg.settings,
+              message: { text, files: [file] },
+              title,
+              meta: nextMeta,
+            });
+          } catch (e) {
+            try {
+              fs.rmSync(file.path, { force: true });
+            } catch {}
+            if (unarchivedProject && prevProject) store.setProject(cwd, prevProject);
+            throw e;
+          }
+          if (!res.sendError) {
+            if (movingProject) {
+              store.setMeta(src.id, { handoffTo: res.id, archived: true, pinned: false, taskStage: null, notifyDone: undefined });
+            } else {
+              store.setMeta(src.id, { handoffTo: res.id });
+            }
+            if (msg.reqId) this.recentHandoffs.set(msg.reqId, { chatId: res.id, at: Date.now() });
+          } else {
+            this.chats
+              .get(res.id)
+              ?.notice('warn', 'Не удалось отправить историю новому агенту — исходный чат оставлен активным, его история не затронута.');
+          }
+          this.summaryChanged(src);
+        } finally {
+          this.handoffsInFlight.delete(src.id);
         }
-        if (!src.cwd || !fs.existsSync(src.cwd)) throw new Error(`папка чата не найдена: ${src.cwd}`);
-        // «Перенести в проект»: a conversation goes on in a project folder
-        const cwd = msg.cwd ? path.resolve(msg.cwd) : src.cwd;
-        if (msg.cwd) {
-          if (!isChatDir(src.cwd)) throw new Error('В проект переносятся только беседы');
-          if (isChatDir(cwd) || !fs.existsSync(cwd)) throw new Error(`папка проекта не найдена: ${cwd}`);
-          if (store.project(cwd).deleted || store.project(cwd).archived) store.setProject(cwd, { deleted: false, archived: false });
-        }
-        // the history comes from disk (Claude .jsonl / Codex turns / agy session/load): the old agent's limits are not spent
-        await this.ensureLoaded(src);
-        const title = this.decorate(src.summary).title;
-        const file = await handoffFile(src, title);
-        log.info(`handoff ${src.id} → ${msg.agent} (${src.state.items.length} items, ${file.size} B)`);
-        const id = await this.startChat(client, {
-          reqId: msg.reqId,
-          agent: msg.agent,
-          cwd, // a conversation (~/chat/…) goes on in its own folder too, unless moved to a project
-          settings: msg.settings,
-          message: { text: msg.cwd ? promoteMessage(src.agent, title, src.cwd, cwd, msg.note) : handoffMessage(src.agent, title, src.cwd, msg.note), files: [file] },
-          title,
-          meta: { handoffFrom: src.id },
-        });
-        store.setMeta(src.id, { handoffTo: id });
-        this.summaryChanged(src);
         return;
       }
       case 'fork': {
@@ -766,28 +851,45 @@ export class Hub implements ChatSink {
     const m = msg.message;
     if (!m || (!m.text.trim() && !m.files?.length && !m.images?.length)) throw new Error('Напишите сообщение — с него разговор и продолжится');
     const mode = src.summary.mode ?? 'code';
+    let cwd: string;
     if (mode === 'code') {
       const want = msg.cwd || src.cwd;
       if (!want) throw new Error('Выберите проект, в котором продолжить');
-      if (!fs.existsSync(want)) throw new Error(`папка не найдена: ${want}`);
+      cwd = requireProjectDir(want);
+    } else {
+      cwd = newChatDir();
     }
     await this.ensureLoaded(src);
-    const cwd = mode === 'chat' ? newChatDir() : msg.cwd || src.cwd;
     const title = this.decorate(src.summary).title;
     const file = await handoffFile(src, title, mode === 'chat' ? '' : cwd);
+    const prevProject = mode === 'code' ? { ...store.project(cwd) } : null;
+    const unarchivedProject = mode === 'code' && (!!prevProject?.deleted || !!prevProject?.archived);
+    if (unarchivedProject) store.setProject(cwd, { deleted: false, archived: false });
     log.info(`continue ${src.id} → ${msg.agent} in ${cwd} (${src.state.items.length} items, ${file.size} B)`);
     const shown: SendPayload = { ...m, text: stripContinueNote(m.text), files: [file, ...(m.files ?? [])] };
-    const id = await this.startChat(client, {
-      reqId: msg.reqId,
-      agent: msg.agent,
-      cwd,
-      settings: msg.settings,
-      message: { ...shown, text: withContinueNote(continueNote(src.summary, title, cwd, mode), shown.text) },
-      shown,
-      title,
-      meta: { handoffFrom: src.id },
-    });
-    store.setMeta(src.id, { handoffTo: id });
+    let res: { id: string; sendError?: Error };
+    try {
+      res = await this.startChat(client, {
+        reqId: msg.reqId,
+        agent: msg.agent,
+        cwd,
+        settings: msg.settings,
+        message: { ...shown, text: withContinueNote(continueNote(src.summary, title, cwd, mode), shown.text) },
+        shown,
+        title,
+        meta: { handoffFrom: src.id },
+      });
+    } catch (e) {
+      try {
+        fs.rmSync(file.path, { force: true });
+      } catch {}
+      if (unarchivedProject && prevProject) store.setProject(cwd, prevProject);
+      throw e;
+    }
+    if (!res.sendError) {
+      store.setMeta(src.id, { handoffTo: res.id });
+      if (msg.reqId) this.recentHandoffs.set(msg.reqId, { chatId: res.id, at: Date.now() });
+    }
     this.summaryChanged(src);
   }
 

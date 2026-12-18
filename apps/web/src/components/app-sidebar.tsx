@@ -33,7 +33,7 @@ import { cn } from '@/lib/utils';
 const STATUS_LABEL: Partial<Record<ChatSummary['status'], string>> = { running: 'работает', starting: 'работает', waiting: 'ждёт ответа', error: 'ошибка' };
 
 /** Phone: the line under the title — project, agent, time, then status and marks (new marks go here, not next to the title). */
-function ChatMeta({ c, project, pin }: { c: ChatSummary; project?: string; pin?: boolean }) {
+function ChatMeta({ c, project, pin, moved }: { c: ChatSummary; project?: string; pin?: boolean; moved?: boolean }) {
   const parts: React.ReactNode[] = [];
   if (project) parts.push(<span key="project" className="min-w-0 truncate">{project}</span>);
   parts.push(<span key="agent">{chatSource(c)}</span>);
@@ -64,7 +64,7 @@ function ChatMeta({ c, project, pin }: { c: ChatSummary; project?: string; pin?:
     parts.push(
       <span key="handoff" className="inline-flex items-center gap-1">
         <ArrowRightLeftIcon className="size-3!" />
-        из другого агента
+        {moved ? 'перенесён' : 'из другого агента'}
       </span>,
     );
   return (
@@ -96,6 +96,8 @@ function ChatRow({
   project?: string;
 }) {
   const { isMobile } = useSidebar();
+  const fromCwd = useStore((s) => (c.handoffFrom ? s.chats[c.handoffFrom]?.cwd : undefined));
+  const moved = !!fromCwd && !!c.cwd && fromCwd !== c.cwd;
   const [menu, setMenu] = useState(false);
   const press = useLongPress(() => {
     haptic('tap');
@@ -116,7 +118,7 @@ function ChatRow({
           <AgentMark agent={c.agent} className="mt-0.5 opacity-90" />
           <div className="min-w-0 flex-1">
             <div className={cn('line-clamp-2 leading-snug [overflow-wrap:anywhere]', c.unread && 'font-semibold')}>{c.title}</div>
-            <ChatMeta c={c} project={project} pin={pinnedMark} />
+            <ChatMeta c={c} project={project} pin={pinnedMark} moved={moved} />
           </div>
         </SidebarMenuButton>
         <ChatActions
@@ -124,7 +126,7 @@ function ChatRow({
           sheet={{
             open: menu,
             onOpenChange: setMenu,
-            details: <ChatMeta c={c} project={(c.mode ?? 'code') === 'code' ? projectLabel(c.cwd) || c.cwd : undefined} pin={pinMark} />,
+            details: <ChatMeta c={c} project={(c.mode ?? 'code') === 'code' ? projectLabel(c.cwd) || c.cwd : undefined} pin={pinMark} moved={moved} />,
           }}
         />
       </SidebarMenuItem>
@@ -151,7 +153,7 @@ function ChatRow({
               {c.taskStage === 'done' ? <CheckIcon className="size-3.5!" /> : <span className="size-1.5 rounded-full bg-current" />}
             </span>
           )}
-          {c.handoffFrom && <ArrowRightLeftIcon className="size-3! shrink-0 text-muted-foreground" aria-label="продолжение из другого агента" />}
+          {c.handoffFrom && <ArrowRightLeftIcon className="size-3! shrink-0 text-muted-foreground" aria-label={moved ? 'перенесён из другого проекта' : 'продолжение из другого агента'} />}
           <StatusDot status={c.status} unread={c.unread} />
         </span>
         <span className="shrink-0 text-[11px] text-muted-foreground tabular">{timeAgo(c.updatedAt)}</span>

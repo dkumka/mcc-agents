@@ -29,7 +29,7 @@ import {
   FolderInputIcon,
   WorkflowIcon,
 } from 'lucide-react';
-import type { AgentCapabilities, ChatAgent, ChatState, SendPayload } from '@mcc-agents/protocol';
+import type { AgentCapabilities, ChatAgent, ChatState, ChatSummary, SendPayload } from '@mcc-agents/protocol';
 import { AgentMark, chatSource } from '@/components/agent-badge';
 import { copyText } from '@/components/markdown';
 import { Button } from '@/components/ui/button';
@@ -81,24 +81,32 @@ function PanelButton({ tab, icon: Icon, label, badge }: { tab: PanelTab; icon: t
   );
 }
 
-/** «Продолжение чата … из Claude» / «Продолжен в Codex …» — a link to the other end of a handoff. */
-function HandoffBanner({ from, to }: { from?: string; to?: string }) {
+/** «Продолжение чата … из Claude» / «Перенесён из проекта …» — a link to the other end of a handoff or project move. */
+function HandoffBanner({ current, from, to }: { current: ChatSummary; from?: string; to?: string }) {
   const other = useStore((st) => st.chats[(from ?? to)!]);
   if (!other) return null;
+  const movedProject = !!other.cwd && !!current.cwd && other.cwd !== current.cwd;
+  const text = from
+    ? other.agent === 'imported'
+      ? movedProject
+        ? `Перенесён из импортированного чата «${other.title}» (${chatSource(other)})`
+        : `Продолжение импортированного чата «${other.title}» (${chatSource(other)})`
+      : other.mode === 'chat' && current.mode === 'code'
+        ? `Перенесён из беседы «${other.title}» (${chatSource(other)})`
+        : movedProject
+          ? `Перенесён из проекта ${shortPath(other.cwd)} (${chatSource(other)}): «${other.title}»`
+          : `Продолжение чата из ${chatSource(other)}: «${other.title}»`
+    : movedProject
+      ? `Перенесён в проект ${shortPath(other.cwd)} (${chatSource(other)}): «${other.title}»`
+      : `Продолжен в ${chatSource(other)}: «${other.title}»`;
   return (
     <button
       type="button"
       onClick={() => store.navigate({ kind: 'chat', chatId: other.id })}
       className="flex w-full shrink-0 items-center gap-2 border-b bg-muted/50 px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground md:px-4"
     >
-      <ArrowRightLeftIcon className="size-3.5 shrink-0" />
-      <span className="min-w-0 flex-1 truncate">
-        {from
-          ? other.agent === 'imported'
-            ? `Продолжение импортированного чата «${other.title}» (${chatSource(other)})`
-            : `Продолжение чата из ${chatSource(other)}: «${other.title}»`
-          : `Продолжен в ${chatSource(other)}: «${other.title}»`}
-      </span>
+      {movedProject ? <FolderInputIcon className="size-3.5 shrink-0" /> : <ArrowRightLeftIcon className="size-3.5 shrink-0" />}
+      <span className="min-w-0 flex-1 truncate">{text}</span>
       <AgentMark agent={other.agent} className="size-3.5 text-[8px]" />
       <span className="shrink-0">Открыть →</span>
     </button>
@@ -211,14 +219,22 @@ function Header({ state, caps }: { state: ChatState; caps: AgentCapabilities | n
               <WorkflowIcon /> <span className="flex-1">Показывать ход работы</span>
               {showWork && <CheckIcon className="text-foreground" />}
             </DropdownMenuItem>
-            {isChat && (
-              <DropdownMenuItem className="py-2.5" disabled={s.status === 'running' || s.status === 'starting' || s.status === 'waiting'} onClick={() => ui.set({ handoff: { chatId: s.id, project: true } })}>
-                <FolderInputIcon /> Перенести в проект…
+            <DropdownMenuItem
+              className="py-2.5"
+              disabled={s.status === 'running' || s.status === 'starting' || s.status === 'waiting' || running > 0 || !!state.busyElsewhere}
+              onClick={() => ui.set({ handoff: { chatId: s.id, project: true } })}
+            >
+              <FolderInputIcon /> Перенести в проект…
+            </DropdownMenuItem>
+            {!imported && (
+              <DropdownMenuItem
+                className="py-2.5"
+                disabled={s.status === 'running' || s.status === 'starting' || s.status === 'waiting' || running > 0 || !!state.busyElsewhere}
+                onClick={() => ui.set({ handoff: { chatId: s.id } })}
+              >
+                <ArrowRightLeftIcon /> Продолжить в другом агенте…
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem className="py-2.5" disabled={s.status === 'running' || s.status === 'starting' || s.status === 'waiting'} onClick={() => ui.set({ handoff: { chatId: s.id } })}>
-              <ArrowRightLeftIcon /> Продолжить в другом агенте…
-            </DropdownMenuItem>
             {canForkWhole(s.id) && (
               <DropdownMenuItem
                 className="py-2.5"
@@ -299,8 +315,8 @@ export function ChatView({ chatId }: { chatId: string }) {
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <Header state={state} caps={caps} />
       {s.rewoundFrom && <RewindBanner chatId={chatId} from={s.rewoundFrom} />}
-      {s.handoffFrom && <HandoffBanner from={s.handoffFrom} />}
-      {s.handoffTo && <HandoffBanner to={s.handoffTo} />}
+      {s.handoffFrom && <HandoffBanner current={s} from={s.handoffFrom} />}
+      {s.handoffTo && <HandoffBanner current={s} to={s.handoffTo} />}
       {s.archived && (
         <div className="flex shrink-0 items-center gap-2 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground md:px-4">
           <ArchiveIcon className="size-3.5 shrink-0" />
