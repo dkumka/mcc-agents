@@ -9,6 +9,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  ...(process.env.NEXT_PUBLIC_AGENTS_STANDALONE === '1' ? { output: 'standalone' as const } : {}),
   transpilePackages: ['@mcc-agents/protocol'],
   poweredByHeader: false,
   // dev server reached through nginx / an ssh tunnel

@@ -1,7 +1,7 @@
 import type {
-  AgentKind,
   Approval,
   BgTask,
+  ChatAgent,
   ChatItem,
   ChatSnapshot,
   ChatState,
@@ -36,13 +36,19 @@ export function wireItem(item: ChatItem): ChatItem {
  */
 export class Chat {
   readonly id: string;
-  readonly agent: AgentKind;
+  readonly agent: ChatAgent;
   readonly nativeId: string;
   state: ChatState;
   loaded = false;
   loading: Promise<void> | null = null;
   lastActivity = Date.now();
   private idx = new Map<string, number>();
+  /**
+   * Shown before the chat's own items and never part of them (adapters, forks, handoffs, deletion don't see it): the
+   * imported dialogue a continuation started from. Page indexes on the wire count it in.
+   */
+  private prefix: ChatItem[] = [];
+  private pidx = new Map<string, number>();
   private pending = new Map<string, string>();
   private flushTimer: NodeJS.Timeout | null = null;
   private sink: ChatSink;
@@ -75,6 +81,32 @@ export class Chat {
     items.forEach((it, i) => this.idx.set(it.id, i));
   }
 
+  setPrefix(items: ChatItem[]) {
+    this.prefix = items;
+    this.pidx = new Map(items.map((it, i) => [it.id, i]));
+  }
+
+  get prefixSize() {
+    return this.prefix.length;
+  }
+
+  /** Index in the shown list: the prefix, then the chat's own items. */
+  private shownIndex(id: string): number | undefined {
+    const i = this.idx.get(id);
+    return i !== undefined ? i + this.prefix.length : this.pidx.get(id);
+  }
+
+  /** An item on screen: the chat's own or one of the prefix (for /api/output). */
+  shownItem(id: string): ChatItem | undefined {
+    const i = this.pidx.get(id);
+    return i === undefined ? this.get(id) : this.prefix[i];
+  }
+
+  private shownAt(i: number): ChatItem {
+    const p = this.prefix.length;
+    return i < p ? this.prefix[i] : this.state.items[i - p];
+  }
+
   get(id: string): ChatItem | undefined {
     const i = this.idx.get(id);
     return i === undefined ? undefined : this.state.items[i];
@@ -95,7 +127,7 @@ export class Chat {
       this.state.items[i] = item;
     }
     this.touch();
-    if (!opts.silent) this.sink.toSubscribers(this, { t: 'item', chatId: this.id, item: wireItem(item), index: i });
+    if (!opts.silent) this.sink.toSubscribers(this, { t: 'item', chatId: this.id, item: wireItem(item), index: i === undefined ? undefined : i + this.prefix.length });
   }
 
   /** Merge fields into an existing item (no-op if missing). */
@@ -116,7 +148,7 @@ export class Chat {
       if (before > config.inlineOutputMax) return; // already truncated on the wire
       if (it.output.length > config.inlineOutputMax) {
         this.pending.delete(id);
-        this.sink.toSubscribers(this, { t: 'item', chatId: this.id, item: wireItem(it), index: this.idx.get(id) });
+        this.sink.toSubscribers(this, { t: 'item', chatId: this.id, item: wireItem(it), index: (this.idx.get(id) ?? 0) + this.prefix.length });
         return;
       }
     } else return;
@@ -212,27 +244,30 @@ export class Chat {
     this.sink.turnFinished(this, outcome);
   }
 
+  /** `end` / `from` / `remaining` — indexes in the shown list (the prefix, then the chat's own items). */
   private page(end: number, from?: number) {
     // Flush before copying: the page already contains every pending character.
     this.flushDeltas();
     const items = this.state.items;
+    const p = this.prefix.length;
     let start = Math.max(0, Math.min(end - HISTORY_PAGE_SIZE, from ?? end));
     // Keep subagent steps inside their tool card, including nested calls.
     for (let i = end - 1; i >= start && start > 0; i--) {
-      const parent = items[i].parentId;
-      if (parent) start = Math.min(start, this.idx.get(parent) ?? start);
+      const parent = this.shownAt(i).parentId;
+      if (parent) start = Math.min(start, this.shownIndex(parent) ?? start);
     }
-    return { items: items.slice(start, end).map(wireItem), remaining: start };
+    const shown = [...this.prefix.slice(Math.min(start, p), Math.min(end, p)), ...items.slice(Math.max(0, start - p), Math.max(0, end - p))];
+    return { items: shown.map(wireItem), remaining: start };
   }
 
   historyBefore(beforeId: string) {
-    const end = this.idx.get(beforeId);
+    const end = this.shownIndex(beforeId);
     return end === undefined ? null : this.page(end);
   }
 
   snapshot(paged = false, fromId?: string): ChatSnapshot {
     const all = this.state.items;
-    const { items, remaining } = this.page(all.length, paged ? (fromId ? this.idx.get(fromId) : undefined) : 0);
+    const { items, remaining } = this.page(this.prefix.length + all.length, paged ? (fromId ? this.shownIndex(fromId) : undefined) : 0);
     if (!remaining) return { ...this.state, items };
     const last = all.findLast((it) => it.kind === 'user');
     return {

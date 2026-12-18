@@ -1,5 +1,7 @@
 'use client';
 
+import { standalone } from '@/lib/installation';
+
 import { useEffect, useState } from 'react';
 import { ArrowUpIcon, CheckCircle2Icon, CircleAlertIcon, LogOutIcon, MoonIcon, PaperclipIcon, PencilLineIcon, SunIcon } from 'lucide-react';
 import { CLEANUP_MODELS, DEFAULT_CLEANUP_MODEL, DEFAULT_VOICE_MODEL, VOICE_MODELS } from '@mcc-agents/protocol';
@@ -92,8 +94,8 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           <DialogDescription>Сохраняются на сервере и действуют на всех устройствах (тема — в этом браузере).</DialogDescription>
         </DialogHeader>
 
-        <div role="tablist" aria-label="Разделы настроек" className="grid shrink-0 grid-cols-4 gap-0.5 rounded-lg bg-muted p-[3px]">
-          {TABS.map((t) => (
+        <div role="tablist" aria-label="Разделы настроек" className={cn('grid shrink-0 gap-0.5 rounded-lg bg-muted p-[3px]', standalone ? 'grid-cols-3' : 'grid-cols-4')}>
+          {TABS.filter((t) => !standalone || t.id !== 'telegram').map((t) => (
             <button
               key={t.id}
               type="button"
@@ -101,7 +103,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
               aria-selected={tab === t.id}
               onClick={() => setTab(t.id)}
               className={cn(
-                'h-9 truncate rounded-md px-1 text-[13px] font-medium transition-colors sm:h-8',
+                'h-10 truncate rounded-md px-1 text-[13px] font-medium transition-colors sm:h-8',
                 tab === t.id
                   ? 'bg-background text-foreground shadow-sm dark:border dark:border-input dark:bg-input/30'
                   : 'text-foreground/60 hover:text-foreground dark:text-muted-foreground dark:hover:text-foreground',

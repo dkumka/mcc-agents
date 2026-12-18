@@ -8,7 +8,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 
 export const metadata: Metadata = {
   title: 'mcc agents',
-  description: 'Claude Code, Codex, Antigravity и OpenCode на сервере mcc',
+  description: 'Беседы и работа с проектами через серверных ИИ-агентов',
   robots: { index: false, follow: false },
   appleWebApp: { capable: true, title: 'mcc agents', statusBarStyle: 'black-translucent' },
   formatDetection: { telephone: false },

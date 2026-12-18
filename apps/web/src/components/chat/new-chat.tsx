@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { CheckIcon, ChevronsUpDownIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, GitBranchIcon, PinIcon } from 'lucide-react';
 import { NewProjectDialog } from '@/components/new-project-dialog';
-import { AGENTS, type AgentCapabilities, type AgentKind, type ChatMode, type ChatSettings, type ProjectInfo, type SendPayload, type TaskStage } from '@mcc-agents/protocol';
+import { type AgentCapabilities, type AgentKind, type ChatMode, type ChatSettings, type ProjectInfo, type SendPayload, type TaskStage } from '@mcc-agents/protocol';
 import { AGENT_NAME, AgentMark } from '@/components/agent-badge';
 import { Button } from '@/components/ui/button';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
@@ -13,14 +13,14 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { api } from '@/lib/api';
-import { projectLabel, shortPath } from '@/lib/format';
+import { projectLabel, resumeCommand, shortPath } from '@/lib/format';
 import { store, useStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import { useCaps } from './chat-view';
 import { Composer } from './composer';
 import { LimitsInline } from './status-bar';
 
-const HOME = '/home/klemid';
+import { HOME } from '@/lib/installation';
 
 function expand(p: string) {
   const t = p.trim();
@@ -29,7 +29,19 @@ function expand(p: string) {
   return t.replace(/\/+$/, '');
 }
 
-export function ProjectPicker({ value, onChange, projects, onNew }: { value: string; onChange: (p: string) => void; projects: ProjectInfo[]; onNew: () => void }) {
+export function ProjectPicker({
+  value,
+  onChange,
+  projects,
+  onNew,
+  triggerClassName,
+}: {
+  value: string;
+  onChange: (p: string) => void;
+  projects: ProjectInfo[];
+  onNew: () => void;
+  triggerClassName?: string;
+}) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const custom = q.startsWith('/') || q.startsWith('~') ? expand(q) : '';
@@ -60,7 +72,7 @@ export function ProjectPicker({ value, onChange, projects, onNew }: { value: str
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="outline" className="h-11 w-full justify-between gap-2 px-3 text-left font-normal">
+        <Button variant="outline" className={cn('h-11 w-full justify-between gap-2 px-3 text-left font-normal', triggerClassName)}>
           <span className="flex min-w-0 items-center gap-2">
             <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />
             <span className="truncate">{value ? shortPath(value) : 'Выберите проект'}</span>
@@ -144,11 +156,11 @@ export function NewChat({ initialCwd, initialAgent, draft, mode = 'code' }: { in
   return mode === 'chat' ? <NewConversation draft={draft} key="chat" initialAgent={initialAgent} /> : <NewProjectChat draft={draft} key="code" initialCwd={initialCwd} initialAgent={initialAgent} />;
 }
 
-export function AgentCards({ agent, onChange, compact, agents = AGENTS }: { agent: AgentKind; onChange: (a: AgentKind) => void; compact?: boolean; agents?: AgentKind[] }) {
+export function AgentCards({ agent, onChange, compact, agents }: { agent: AgentKind; onChange: (a: AgentKind) => void; compact?: boolean; agents: AgentKind[] }) {
   const limits = useStore((s) => s.limits);
   return (
     // four agents — always 2×2: in a row they were too narrow (names cut, limits in a column)
-    <div className={cn('grid gap-2', agents.length === 3 ? 'grid-cols-3' : 'grid-cols-2')}>
+    <div className={cn('grid gap-2', agents.length === 1 ? 'grid-cols-1' : agents.length === 3 ? 'grid-cols-3' : 'grid-cols-2')}>
       {agents.map((a) => (
         <button
           key={a}
@@ -246,7 +258,8 @@ function NewChatOptions({
 
 /** "Чат" mode: no project, a fresh folder per conversation is made by the server. */
 function NewConversation({ initialAgent, draft }: { initialAgent?: AgentKind; draft?: string }) {
-  const [agent, setAgent] = useState<AgentKind>(initialAgent ?? 'claude');
+  const agents = useStore((s) => s.agents);
+  const [agent, setAgent] = useState<AgentKind>(initialAgent ?? agents[0]);
   const [settings, setSettings] = useState<ChatSettings>({});
   const [title, setTitle] = useState('');
   const [pinned, setPinned] = useState(false);
@@ -309,7 +322,7 @@ function NewConversation({ initialAgent, draft }: { initialAgent?: AgentKind; dr
             <p className="text-sm text-muted-foreground">Вопросы, советы, документы, расчёты — без проекта. Поиск в интернете включён.</p>
           </div>
           <div className="mx-auto w-full max-w-md space-y-2 px-4">
-            <AgentCards agent={agent} onChange={setAgent} compact />
+            <AgentCards agents={agents} agent={agent} onChange={setAgent} compact />
             <NewChatOptions
               title={title}
               onTitle={setTitle}
@@ -340,9 +353,11 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [newProject, setNewProject] = useState(false);
   const [cwd, setCwd] = useState(initialCwd ?? '');
-  // the last agent comes after mounting: read during render it differs from the server HTML, and React keeps the server's
-  // highlighted card (Claude) while the composer already says «Antigravity»
-  const [agent, setAgent] = useState<AgentKind>(initialAgent ?? 'claude');
+  const agents = useStore((s) => s.agents);
+  const [agent, setAgent] = useState<AgentKind>(() => {
+    const last = localStorage.getItem('lastAgent');
+    return initialAgent ?? agents.find((a) => a === last) ?? agents[0];
+  });
   const [settings, setSettings] = useState<ChatSettings>({});
   const [title, setTitle] = useState('');
   const [pinnedOverride, setPinnedOverride] = useState<boolean | null>(null);
@@ -368,10 +383,6 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
   useEffect(() => {
     if (initialAgent) setAgent(initialAgent);
   }, [initialAgent]);
-  useEffect(() => {
-    const last = localStorage.getItem('lastAgent') as AgentKind | null;
-    if (!initialAgent && last && AGENTS.includes(last)) setAgent(last);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (caps) setSettings(newChatSettings(caps));
@@ -413,10 +424,12 @@ function NewProjectChat({ initialCwd, initialAgent, draft }: { initialCwd?: stri
         <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center gap-5 px-4 py-8">
           <div className="space-y-1 text-center">
             <h2 className="text-xl font-semibold tracking-tight">С чего начнём?</h2>
-            <p className="text-sm text-muted-foreground">Сессии те же, что в терминале: их видят `claude --resume`, `codex resume`, `agy --conversation` и `opencode -s`.</p>
+            <p className="text-sm text-muted-foreground">
+              Продолжить чат в терминале можно командой {new Intl.ListFormat('ru', { type: 'disjunction' }).format(agents.map((a) => resumeCommand[a]))}.
+            </p>
           </div>
           <div className="space-y-2">
-            <AgentCards agent={agent} onChange={setAgent} />
+            <AgentCards agents={agents} agent={agent} onChange={setAgent} />
             <ProjectPicker value={cwd} onChange={setCwd} projects={projects} onNew={() => setNewProject(true)} />
             <NewChatOptions
               title={title}

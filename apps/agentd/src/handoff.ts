@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentKind, AttachedFile, ChatItem, FileDiff, TodoEntry, ToolItem } from '@mcc-agents/protocol';
+import type { AgentKind, AttachedFile, ChatItem, ChatSummary, FileDiff, TodoEntry, ToolItem } from '@mcc-agents/protocol';
 import type { Chat } from './chat.ts';
 import { isChatDir } from './chat-dirs.ts';
 import { UPLOADS_DIR } from './uploads.ts';
@@ -17,6 +17,12 @@ import { UPLOADS_DIR } from './uploads.ts';
  */
 
 export const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
+
+/** Who had the dialogue: the agent, or for an imported chat — the app and computer it came from («Cursor · MacBook»). */
+export function chatLabel(s: Pick<ChatSummary, 'agent' | 'imported'>): string {
+  if (s.agent === 'imported') return [s.imported?.app || 'импорт', s.imported?.host].filter(Boolean).join(' · ');
+  return AGENT_LABEL[s.agent];
+}
 
 /** Above this the earlier long answers are shortened (the last ones stay whole). */
 const SOFT_LIMIT = 300_000;
@@ -121,32 +127,44 @@ function todosBlock(todos: TodoEntry[]): string {
   return `### Список задач агента\n\n${todos.map((t) => `- ${sign[t.status]} ${t.content}`).join('\n')}\n`;
 }
 
-/** The Markdown transcript. */
-export async function transcript(chat: Chat, title: string): Promise<string> {
+/**
+ * The Markdown transcript. `cwd` — the folder the dialogue goes on in (its git state ends the file): the chat's own, or for
+ * an imported chat the project picked on this server (none for a conversation).
+ */
+export async function transcript(chat: Chat, title: string, cwd = chat.cwd): Promise<string> {
   const items: ChatItem[] = chat.state.items.filter((i) => !i.parentId); // a subagent's steps stay inside it
-  const agent = AGENT_LABEL[chat.agent];
+  const imp = chat.summary.agent === 'imported' ? chat.summary.imported : undefined;
+  const talk = isChatDir(chat.cwd);
+  const agent = imp ? imp.app || 'Агент' : chatLabel(chat.summary);
   const bashIdx = items.flatMap((it, i) => (it.kind === 'tool' && it.category === 'bash' ? [i] : []));
   const keepOutput = new Set(bashIdx.slice(-LAST_OUTPUTS));
   const answers = items.flatMap((it, i) => (it.kind === 'assistant' && it.text.trim() ? [i] : []));
   const total = items.reduce((n, it) => n + (it.kind === 'assistant' || it.kind === 'user' ? it.text.length : 200), 0);
   const shorten = total > SOFT_LIMIT ? new Set(answers.slice(0, -KEEP_FULL_ANSWERS)) : new Set<number>();
-  const talk = isChatDir(chat.cwd);
 
   const out: string[] = [];
-  out.push(`# ${talk ? 'Беседа' : 'Разговор'} из ${agent}: «${title}»`);
-  out.push('');
-  out.push(`- Агент: ${agent}${chat.state.settings.model ? `, модель \`${chat.state.settings.model}\`` : ''}`);
-  out.push(`- ${talk ? 'Папка беседы' : 'Папка'}: \`${chat.cwd}\``);
-  out.push(`- Чат: \`${chat.id}\``);
-  out.push(`- Передан: ${new Date().toLocaleString('ru-RU')}`);
+  if (imp) {
+    out.push(`# Импортированный разговор: «${title}»`);
+    out.push('');
+    out.push(`- Откуда: ${chatLabel(chat.summary)}${chat.summary.model ? `, модель \`${chat.summary.model}\`` : ''}`);
+    if (imp.cwd) out.push(`- Папка там: \`${imp.cwd}\` — пути в истории с того компьютера`);
+    if (cwd) out.push(`- Папка здесь: \`${cwd}\``);
+    out.push(`- Разговор шёл: ${new Date(chat.summary.createdAt).toLocaleString('ru-RU')} — ${new Date(chat.summary.updatedAt).toLocaleString('ru-RU')}`);
+    out.push(`- Импортирован: ${new Date(imp.importedAt).toLocaleString('ru-RU')}`);
+  } else {
+    out.push(`# Разговор из ${agent}: «${title}»`);
+    out.push('');
+    out.push(`- Агент: ${agent}${chat.state.settings.model ? `, модель \`${chat.state.settings.model}\`` : ''}`);
+    out.push(`- Папка: \`${chat.cwd}\``);
+    out.push(`- Чат: \`${chat.id}\``);
+    out.push(`- Передан: ${new Date().toLocaleString('ru-RU')}`);
+  }
   out.push('');
   out.push(
-    talk
-      ? 'Это беседа, а не работа над проектом. Ниже весь разговор по порядку: сообщения пользователя и ответы ассистента — как были. ' +
-          'Из действий — только поиски в интернете и созданные файлы (они лежат в папке беседы). Размышления не включены.'
-      : 'Ниже весь разговор по порядку. Сообщения пользователя и ответы агента — как были. Действия агента — кратко: команды с кодом ' +
-          `выхода (вывод — только у упавших и у последних ${LAST_OUTPUTS}), изменённые файлы с числом строк (сами изменения — на диске, ` +
-          'смотри `git diff`), прочитанное и поиски. Размышления агента не включены.',
+    'Ниже весь разговор по порядку. Сообщения пользователя и ответы агента — как были. Действия агента — кратко: команды с кодом ' +
+      `выхода (вывод — только у упавших и у последних ${LAST_OUTPUTS}), изменённые файлы с числом строк (сами изменения — ` +
+      (imp ? 'делались на том компьютере), ' : 'на диске, смотри `git diff`), ') +
+      'прочитанное и поиски. Размышления агента не включены.',
   );
   out.push('');
   out.push('## Разговор');
@@ -185,22 +203,20 @@ export async function transcript(chat: Chat, title: string): Promise<string> {
       out.push(line);
     }
   });
-  const todos = todosBlock(chat.state.todos);
-  // a conversation has no git: the section only when there is a task list
-  if (todos || !talk) out.push('', '## Состояние на момент передачи', '');
+  if (imp && !cwd) return out.join('\n').replace(/\n{3,}/g, '\n\n') + '\n';
+  out.push('', imp ? '## Проект здесь сейчас' : '## Состояние на момент передачи', '');
+  const todos = imp ? '' : todosBlock(chat.state.todos);
   if (todos) out.push(todos);
-  if (!talk) {
-    const g = await gitState(chat.cwd);
-    out.push(g || 'Папка не в git-репозитории.\n');
-  }
+  const g = await gitState(cwd);
+  out.push(g || 'Папка не в git-репозитории.\n');
   return out.join('\n').replace(/\n{3,}/g, '\n\n') + '\n';
 }
 
 /** Save the transcript as an attachment (kept with the other uploads). */
-export async function handoffFile(chat: Chat, title: string): Promise<AttachedFile> {
-  const text = await transcript(chat, title);
+export async function handoffFile(chat: Chat, title: string, cwd = chat.cwd): Promise<AttachedFile> {
+  const text = await transcript(chat, title, cwd);
   fs.mkdirSync(UPLOADS_DIR, { recursive: true, mode: 0o700 });
-  const name = `история-${chat.agent}-${new Date().toISOString().slice(0, 10)}.md`;
+  const name = `история-${chat.agent === 'imported' ? 'импорт' : chat.agent}-${new Date().toISOString().slice(0, 10)}.md`;
   const file = path.join(UPLOADS_DIR, `${randomUUID().slice(0, 8)}-${name}`);
   fs.writeFileSync(file, text, { mode: 0o600 });
   return { path: file, name, size: Buffer.byteLength(text), mediaType: 'text/markdown' };
@@ -215,6 +231,33 @@ export function promoteMessage(from: AgentKind, title: string, chatDir: string, 
     'Потом жди моей команды: ничего не меняй и не запускай, пока я не скажу.';
   if (note?.trim()) s += `\n\n${note.trim()}`;
   return s;
+}
+
+/**
+ * What the agent must know to go on with an imported dialogue as if it never stopped (sent before the user's message in a
+ * block the UI hides — `withContinueNote`).
+ */
+export function continueNote(src: ChatSummary, title: string, cwd: string, mode: 'chat' | 'code'): string {
+  const from = chatLabel(src);
+  const lines = [
+    `Это продолжение разговора «${title}», который шёл в другом месте (${from}) и был импортирован сюда. ` +
+      'Вся прошлая переписка — в приложенном файле с историей: прочитай его целиком, прежде чем отвечать.',
+  ];
+  if (mode === 'code') {
+    const there = src.imported?.cwd;
+    lines.push(
+      there
+        ? `Там работа шла в папке \`${there}\` на другом компьютере; здесь этот проект — \`${cwd}\`. Пути в истории — с того компьютера.`
+        : `Работа шла на другом компьютере; здесь мы в папке \`${cwd}\`.`,
+      'Код здесь может отличаться от того, что было там (правки из истории могли не попасть сюда или уже измениться): прежде чем ' +
+        'опираться на что-то из истории, сверься с файлами и git.',
+    );
+  }
+  lines.push(
+    'Ответь на моё сообщение ниже как участник этого разговора — так, будто он просто продолжается. Историю не пересказывай, ' +
+      'если я не попрошу. Этот блок служебный: не упоминай его.',
+  );
+  return lines.join('\n\n');
 }
 
 /** The first message of the new chat. */

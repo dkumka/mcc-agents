@@ -1,11 +1,27 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { AGENTS, type AgentKind, type ChatMode } from '@mcc-agents/protocol';
 
 const home = os.homedir();
 
+/** Public installation defaults. Only the selected CLI adapters will be started. */
+export function installation(env: NodeJS.ProcessEnv): { agents: AgentKind[]; defaultMode: ChatMode } {
+  const defaultMode = env.AGENTD_DEFAULT_MODE ?? 'code';
+  if (defaultMode !== 'code' && defaultMode !== 'chat') throw new Error('AGENTD_DEFAULT_MODE must be chat or code');
+  const agents: AgentKind[] = [];
+  for (const value of env.AGENTD_AGENTS?.split(',') ?? AGENTS) {
+    const name = value.trim().toLowerCase();
+    const agent = AGENTS.find((a) => a === name);
+    if (!agent) throw new Error(`AGENTD_AGENTS must be a comma-separated selection of ${AGENTS.join(', ')}`);
+    if (!agents.includes(agent)) agents.push(agent);
+  }
+  return { agents, defaultMode };
+}
+
 export const config = {
   version: '0.1.0',
+  ...installation(process.env),
   home,
   /** nginx → agentd (API + WebSocket). Group codeweb, 660. */
   socket: process.env.AGENTD_SOCKET ?? '/run/mcc-agents/agentd.sock',

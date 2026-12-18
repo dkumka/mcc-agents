@@ -7,6 +7,12 @@ export type AgentKind = 'claude' | 'codex' | 'antigravity' | 'opencode';
 
 export const AGENTS: AgentKind[] = ['claude', 'codex', 'antigravity', 'opencode'];
 
+/**
+ * Whose chat it is: a CLI's, or `imported` — a dialogue brought in from elsewhere (another computer, another app). An
+ * imported chat is read-only; it is continued with any agent (a new chat of that agent, the history goes in as a file).
+ */
+export type ChatAgent = AgentKind | 'imported';
+
 /** `${agent}:${nativeId}` — nativeId is the Claude session UUID, the Codex thread id or the Antigravity conversation id. */
 export type ChatId = string;
 
@@ -16,7 +22,7 @@ export type ChatStatus = 'idle' | 'starting' | 'running' | 'waiting' | 'error';
 
 export interface ChatSummary {
   id: ChatId;
-  agent: AgentKind;
+  agent: ChatAgent;
   nativeId: string;
   cwd: string;
   title: string;
@@ -48,6 +54,19 @@ export interface ChatSummary {
   handoffFrom?: ChatId;
   /** …and the other way round: the latest chat this one was continued in. */
   handoffTo?: ChatId;
+  /** An imported chat (`agent: 'imported'`): where the dialogue comes from. */
+  imported?: ImportSource;
+}
+
+/** Where an imported dialogue was had. */
+export interface ImportSource {
+  /** The app: «Claude Code», «Codex», «Cursor», «ChatGPT»… */
+  app: string;
+  /** The computer or account: «MacBook», «рабочий ноутбук». */
+  host?: string;
+  /** Its working folder there (a code session), e.g. `/Users/me/dev/shop-api`. */
+  cwd?: string;
+  importedAt: number;
 }
 
 export type ChatMode = 'chat' | 'code';
@@ -68,6 +87,8 @@ export interface BaseItem {
   ts?: number;
   /** Tool-use id of the subagent (Task) this item belongs to. */
   parentId?: string | null;
+  /** A step of the imported dialogue this chat continues: shown above the chat's own history, view only. */
+  imported?: boolean;
 }
 
 export interface ImageRef {
@@ -454,9 +475,10 @@ export type ClientMessage =
   /**
    * Continue the dialogue in another agent: a new chat (same folder) whose first message carries the whole history as a
    * Markdown file; the new agent sums it up and waits. Answered with `created` (reqId).
-   * `cwd` — «Перенести в проект»: a conversation goes on in this project folder (any agent, the same one too).
+   * An imported chat: `message` — the user's next message (the agent answers it as the dialogue's continuation),
+   * `cwd` — the project to work in (a code chat; ignored for a conversation, which gets a fresh folder under ~/chat).
    */
-  | { t: 'handoff'; reqId: string; chatId: ChatId; agent: AgentKind; settings: ChatSettings; note?: string; cwd?: string }
+  | { t: 'handoff'; reqId: string; chatId: ChatId; agent: AgentKind; settings: ChatSettings; note?: string; cwd?: string; message?: SendPayload }
   /** Undo a rollback: show the original again, hide this branch. */
   | { t: 'unrewind'; chatId: ChatId }
   /**
@@ -480,7 +502,7 @@ export type ClientMessage =
   | { t: 'ping' };
 
 export type ServerMessage =
-  | { t: 'hello'; version: string; host: string }
+  | { t: 'hello'; version: string; host: string; agents?: AgentKind[]; defaultMode?: ChatMode }
   | { t: 'chats'; chats: ChatSummary[] }
   | { t: 'chat'; chat: ChatSummary }
   | { t: 'chatRemoved'; chatId: ChatId }
@@ -515,11 +537,38 @@ export interface DirEntry {
   size?: number;
 }
 
-export function chatId(agent: AgentKind, nativeId: string): ChatId {
+export function chatId(agent: ChatAgent, nativeId: string): ChatId {
   return `${agent}:${nativeId}`;
 }
 
-export function parseChatId(id: ChatId): { agent: AgentKind; nativeId: string } {
+export function parseChatId(id: ChatId): { agent: ChatAgent; nativeId: string } {
   const i = id.indexOf(':');
-  return { agent: id.slice(0, i) as AgentKind, nativeId: id.slice(i + 1) };
+  return { agent: id.slice(0, i) as ChatAgent, nativeId: id.slice(i + 1) };
+}
+
+// ---------------------------------------------------------------- import
+
+/** `format` of an import file (docs/IMPORT.md). */
+export const IMPORT_FORMAT = 'mcc-import/v1';
+
+/**
+ * One imported chat, as an agent writes it after converting an archive from elsewhere (docs/IMPORT.md).
+ * `node apps/agentd/src/imported/cli.ts <file|folder>…` checks it, copies the attachments and puts it where the daemon
+ * lists it.
+ */
+export interface ImportFile {
+  format: typeof IMPORT_FORMAT;
+  /** Stable id (a-z, 0-9, -, _); absent — derived from `source.app` + `source.sessionId`, or random. Same id = replace. */
+  id?: string;
+  title: string;
+  /** 'code' — work on a project (commands, edits), 'chat' — a conversation. */
+  mode: ChatMode;
+  source: ImportSource & { sessionId?: string; importedAt?: number };
+  /** The same project on this server (a folder that exists), when there is one — the chat is listed in it. */
+  project?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  model?: string;
+  /** The dialogue: user / assistant messages, thinking, tool steps (commands with output, edits with diffs, reads…). */
+  items: ChatItem[];
 }

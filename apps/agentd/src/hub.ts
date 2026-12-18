@@ -8,6 +8,8 @@ import type {
   AgentLimits,
   Approval,
   ApprovalDecision,
+  ChatAgent,
+  ChatItem,
   ChatSettings,
   ChatSummary,
   ClientMessage,
@@ -22,18 +24,21 @@ import { CHAT_ROOT, isChatDir, newChatDir } from './chat-dirs.ts';
 import { config } from './config.ts';
 import { logger } from './log.ts';
 import { isOwnChatFolder, removeChatFolder, removeUploads, uploadsOf } from './delete.ts';
-import { handoffFile, handoffMessage, promoteMessage } from './handoff.ts';
+import { promoteMessage, chatLabel, continueNote, handoffFile, handoffMessage } from './handoff.ts';
+import { IMPORTED_READ_ONLY } from './imported/format.ts';
 import { store, type ChatMeta } from './store.ts';
 import { TelegramBridge, escapeHtml } from './telegram.ts';
 import { TgApprovals } from './tg-approvals.ts';
-import { textWithFiles } from './uploads.ts';
+import { stripContinueNote, textWithFiles, withContinueNote } from './uploads.ts';
 import { cleanupModel, getLocalVoiceReady, openrouterKey, refreshLocalVoiceReady, voiceModel } from './voice.ts';
 import { CLEANUP_MODELS, VOICE_MODELS } from '@mcc-agents/protocol';
 
 const log = logger('hub');
 
 export interface Adapter {
-  readonly agent: AgentKind;
+  readonly agent: ChatAgent;
+  /** Fast local check before creating a conversation folder or a handoff file. */
+  unavailableReason?(): string | undefined;
   list(): Promise<ChatSummary[]>;
   load(chat: Chat): Promise<void>;
   prepare(cwd: string, settings: ChatSettings): Promise<string>;
@@ -61,10 +66,9 @@ export interface Client {
   visible: string | null;
 }
 
-const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
-
 export class Hub implements ChatSink {
-  adapters = {} as Record<AgentKind, Adapter>;
+  /** The enabled CLIs' adapters, plus `imported` (always there: imported chats need no CLI). */
+  adapters: Record<ChatAgent, Adapter> = Object.create(null);
   private chats = new Map<string, Chat>();
   private clients = new Set<Client>();
   private pendingSummary = new Set<string>();
@@ -72,7 +76,7 @@ export class Hub implements ChatSink {
   private refreshing: Promise<void> | null = null;
   private refreshSoon: NodeJS.Timeout | null = null;
   private lastNotify = new Map<string, number>();
-  private listErrors: Partial<Record<AgentKind, string>> = {};
+  private listErrors: Partial<Record<ChatAgent, string>> = {};
   /** Deleted for good: a list fetched before the deletion must not bring them back. */
   private deleting = false;
   private deleted = new Set<string>();
@@ -130,6 +134,55 @@ export class Hub implements ChatSink {
     return this.chats.get(id);
   }
 
+  /** A CLI agent that is enabled here (not `imported`): new chats, handoffs, model picks. */
+  private isAgent(a: unknown): a is AgentKind {
+    return config.agents.includes(a as AgentKind) && !!this.adapters[a as AgentKind];
+  }
+
+  /** The chat's history was read again (an import replaced): open views get a fresh page. */
+  reloaded(chat: Chat) {
+    for (const c of this.clients) {
+      if (c.subs.has(chat.id)) c.send({ t: 'snapshot', chatId: chat.id, state: { ...chat.snapshot(true), summary: this.decorate(chat.summary) } });
+    }
+    for (const other of this.chats.values()) {
+      if (other.loaded && store.meta(other.id).handoffFrom === chat.id) {
+        this.attachImported(other)
+          .then(() => this.reloaded(other))
+          .catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * A chat that continues an imported dialogue shows that dialogue above its own history (view only, `imported: true`)
+   * with a divider. Kept apart from the chat's items: the CLI never had them, forks and deletion don't see them.
+   */
+  private async attachImported(chat: Chat) {
+    const from = store.meta(chat.id).handoffFrom;
+    const src = from?.startsWith('imported:') ? this.chats.get(from) : undefined;
+    if (!src) {
+      if (chat.prefixSize) chat.setPrefix([]);
+      return;
+    }
+    try {
+      await this.ensureLoaded(src);
+    } catch (e) {
+      log.warn(`${chat.id}: imported history ${src.id} not loaded`, e);
+      return;
+    }
+    const id = (x: string) => `imp:${x}`;
+    const prefix: ChatItem[] = src.state.items.map((it) => ({ ...it, id: id(it.id), parentId: it.parentId ? id(it.parentId) : it.parentId, imported: true }));
+    prefix.push({
+      kind: 'notice',
+      id: id('end'),
+      ts: chat.summary.createdAt,
+      level: 'info',
+      imported: true,
+      text: `Выше — переписка, импортированная из ${chatLabel(src.summary)}. Дальше — продолжение в ${chatLabel(chat.summary)}.`,
+    });
+    chat.setPrefix(prefix);
+  }
+
   // ------------------------------------------------------------ chat list
 
   private decorate(s: ChatSummary): ChatSummary {
@@ -143,7 +196,7 @@ export class Hub implements ChatSink {
     const project = store.project(s.cwd);
     out.projectArchived = !!project.archived;
     out.projectDeleted = !!project.deleted;
-    out.mode = isChatDir(out.cwd) ? 'chat' : 'code';
+    out.mode = s.agent === 'imported' ? (s.mode ?? 'code') : isChatDir(out.cwd) ? 'chat' : 'code';
     if (meta.web && out.origin !== 'web') out.origin = 'web';
     if (meta.forkOf) out.forkOf = meta.forkOf;
     if (meta.rewoundFrom) out.rewoundFrom = meta.rewoundFrom;
@@ -178,12 +231,15 @@ export class Hub implements ChatSink {
           if (this.deleted.has(s.id)) continue;
           const chat = this.chats.get(s.id);
           if (!chat) {
+            if (isOwnChatFolder(s.cwd) && store.meta(s.id).chatDir !== s.cwd) store.setMeta(s.id, { chatDir: s.cwd });
             this.chats.set(s.id, new Chat(s, this));
             this.summaryChanged(this.chats.get(s.id)!);
             continue;
           }
           const live = a.isLive(chat);
           const p: Partial<ChatSummary> = { title: s.title, cwd: s.cwd || chat.summary.cwd, model: s.model ?? chat.summary.model };
+          // an imported chat: its file is the whole truth (a re-import may change the project, mode, dates)
+          if (s.agent === 'imported') Object.assign(p, { cwd: s.cwd, mode: s.mode, imported: s.imported, updatedAt: s.updatedAt, createdAt: s.createdAt });
           if (s.updatedAt > chat.summary.updatedAt) p.updatedAt = s.updatedAt;
           if (!live) p.status = s.status;
           if (chat.summary.origin !== 'web') p.origin = s.origin;
@@ -241,7 +297,7 @@ export class Hub implements ChatSink {
       const s = c.summary.status;
       if (s === 'running' || s === 'waiting' || s === 'starting' || c.state.tasks.some((t) => t.status === 'running')) busy++;
     }
-    return { listErrors: this.listErrors, chats: this.chats.size, clients: this.clients.size, busy };
+    return { agents: config.agents, defaultMode: config.defaultMode, listErrors: this.listErrors, chats: this.chats.size, clients: this.clients.size, busy };
   }
 
   // ------------------------------------------------------------ ChatSink
@@ -301,7 +357,7 @@ export class Hub implements ChatSink {
       if (force && this.tg.ready) {
         log.info(`notify ${chat.id} via telegram: ${what}`);
         const url = `${config.publicUrl}/?chat=${encodeURIComponent(chat.id)}`;
-        void this.tg.send(`${escapeHtml(what)}\n${AGENT_LABEL[chat.agent]} · ${escapeHtml(title.slice(0, 100))}`, [[{ text: 'Открыть чат', url }]]);
+        void this.tg.send(`${escapeHtml(what)}\n${chatLabel(chat.summary)} · ${escapeHtml(title.slice(0, 100))}`, [[{ text: 'Открыть чат', url }]]);
       }
       return;
     }
@@ -309,7 +365,7 @@ export class Hub implements ChatSink {
     if (!force && Date.now() - last < 20_000) return;
     this.lastNotify.set(chat.id, Date.now());
     log.info(`notify ${chat.id}: ${what}`);
-    const text = `${what}\n${AGENT_LABEL[chat.agent]} · ${title.slice(0, 100)}\n${config.publicUrl}/?chat=${encodeURIComponent(chat.id)}`;
+    const text = `${what}\n${chatLabel(chat.summary)} · ${title.slice(0, 100)}\n${config.publicUrl}/?chat=${encodeURIComponent(chat.id)}`;
     try {
       const p = spawn(config.notifyBin, [text], { stdio: 'ignore' });
       p.on('error', (e) => log.warn('notify failed', e));
@@ -328,7 +384,7 @@ export class Hub implements ChatSink {
   addClient(c: Client) {
     this.clients.add(c);
     for (const a of Object.values(this.adapters)) a.clientConnected?.();
-    c.send({ t: 'hello', version: config.version, host: process.env.HOSTNAME ?? 'mcc' });
+    c.send({ t: 'hello', version: config.version, host: process.env.HOSTNAME ?? 'mcc', agents: config.agents, defaultMode: config.defaultMode });
     c.send({ t: 'chats', chats: this.summaries() });
     c.send({ t: 'limits', limits: store.limits() });
     c.send({ t: 'prefs', prefs: this.prefsState() });
@@ -348,6 +404,7 @@ export class Hub implements ChatSink {
     if (!chat.loading) {
       chat.loading = this.adapters[chat.agent]
         .load(chat)
+        .then(() => this.attachImported(chat))
         .then(() => {
           chat.loaded = true;
         })
@@ -381,7 +438,17 @@ export class Hub implements ChatSink {
   /** A new chat: prepare the CLI session, show it, send the first message. Returns the chat id. */
   private async startChat(
     client: Client,
-    o: { reqId: string; agent: AgentKind; cwd: string; settings: ChatSettings; message: SendPayload; title?: string; meta?: Partial<ChatMeta> },
+    o: {
+      reqId: string;
+      agent: AgentKind;
+      cwd: string;
+      settings: ChatSettings;
+      message: SendPayload;
+      /** What the chat shows as the first message, when it differs from what the agent gets. */
+      shown?: SendPayload;
+      title?: string;
+      meta?: Partial<ChatMeta>;
+    },
   ): Promise<string> {
     const adapter = this.adapters[o.agent];
     const settings: ChatSettings = { ...o.settings };
@@ -397,15 +464,16 @@ export class Hub implements ChatSink {
     chat.loaded = true;
     chat.state.settings = settings;
     this.chats.set(id, chat);
-    store.setMeta(id, { web: true, settings, lastSeen: now, ...(customTitle ? { title: customTitle } : {}), ...o.meta });
+    store.setMeta(id, { web: true, settings, lastSeen: now, chatDir: isOwnChatFolder(o.cwd) ? o.cwd : undefined, ...(customTitle ? { title: customTitle } : {}), ...o.meta });
     store.setLastSettings(o.agent, settings);
+    await this.attachImported(chat);
     client.subs.add(id);
     client.visible = id;
     this.summaryChanged(chat);
     client.send({ t: 'created', reqId: o.reqId, chatId: id });
     client.send({ t: 'snapshot', chatId: id, state: { ...chat.snapshot(), summary: this.decorate(chat.summary) } });
     const uuid = randomUUID();
-    chat.upsert(this.userItem(uuid, o.message));
+    chat.upsert(this.userItem(uuid, o.shown ?? o.message));
     try {
       await adapter.send(chat, { ...o.message, text: textWithFiles(o.message), files: undefined }, uuid, true);
     } catch (e) {
@@ -416,6 +484,11 @@ export class Hub implements ChatSink {
   }
 
   async handle(client: Client, msg: ClientMessage) {
+    if (msg.t === 'create' || msg.t === 'handoff' || msg.t === 'pick') {
+      if (!this.isAgent(msg.agent)) throw new Error('неизвестный агент');
+      const reason = this.adapters[msg.agent].unavailableReason?.();
+      if (reason) throw new Error(reason);
+    }
     switch (msg.t) {
       case 'ping':
         client.send({ t: 'pong' });
@@ -456,8 +529,6 @@ export class Hub implements ChatSink {
         this.seen(msg.chatId);
         return;
       case 'create': {
-        const adapter = this.adapters[msg.agent];
-        if (!adapter) throw new Error('неизвестный агент');
         if (msg.mode === 'chat') msg.cwd = newChatDir();
         else if (!msg.cwd || !fs.existsSync(msg.cwd)) throw new Error(`папка не найдена: ${msg.cwd}`);
         if (store.project(msg.cwd).deleted || store.project(msg.cwd).archived) store.setProject(msg.cwd, { deleted: false, archived: false });
@@ -473,9 +544,12 @@ export class Hub implements ChatSink {
       }
       case 'handoff': {
         const src = this.need(msg.chatId);
-        if (!this.adapters[msg.agent]) throw new Error('неизвестный агент');
         if (src.summary.status === 'running' || src.summary.status === 'starting' || src.summary.status === 'waiting')
           throw new Error('Агент ещё работает — дождитесь конца ответа или остановите его');
+        if (src.agent === 'imported') {
+          await this.continueImported(client, src, msg);
+          return;
+        }
         if (!src.cwd || !fs.existsSync(src.cwd)) throw new Error(`папка чата не найдена: ${src.cwd}`);
         // «Перенести в проект»: a conversation goes on in a project folder
         const cwd = msg.cwd ? path.resolve(msg.cwd) : src.cwd;
@@ -520,6 +594,7 @@ export class Hub implements ChatSink {
           web: true,
           title,
           settings: srcMeta.settings ?? src.state.settings,
+          chatDir: srcMeta.chatDir,
           lastSeen: Date.now(),
           ...(msg.rewind ? { rewoundFrom: src.id } : { forkOf: src.id }),
         });
@@ -555,6 +630,7 @@ export class Hub implements ChatSink {
       }
       case 'send': {
         const chat = this.need(msg.chatId);
+        if (chat.agent === 'imported') throw new Error(IMPORTED_READ_ONLY);
         // writing to an archived chat brings it back to the list
         if (store.meta(chat.id).archived) {
           store.setMeta(chat.id, { archived: undefined });
@@ -583,7 +659,6 @@ export class Hub implements ChatSink {
         return;
       }
       case 'pick': {
-        if (!this.adapters[msg.agent]) throw new Error('неизвестный агент');
         const s: ChatSettings = { ...store.lastSettings(msg.agent) };
         if (msg.settings.model !== undefined) s.model = msg.settings.model || undefined;
         if (msg.settings.effort !== undefined) s.effort = msg.settings.effort || undefined;
@@ -615,6 +690,7 @@ export class Hub implements ChatSink {
       }
       case 'settings': {
         const chat = this.need(msg.chatId);
+        if (chat.agent === 'imported') throw new Error(IMPORTED_READ_ONLY);
         const next = { ...chat.state.settings, ...msg.settings };
         await this.adapters[chat.agent].applySettings(chat, msg.settings);
         chat.patch({ settings: next });
@@ -679,6 +755,40 @@ export class Hub implements ChatSink {
     if (chats.some((chat) => this.busy(chat))) {
       throw new Error('Сначала завершите активные задачи');
     }
+  }
+
+  /**
+   * Go on with an imported dialogue in a real agent: a new chat (in the picked project, or a fresh conversation folder)
+   * whose first message is the user's own, with the whole history attached as a file and a hidden note on how to read it.
+   * The imported chat stays as it was; it can be continued again, with any agent.
+   */
+  private async continueImported(client: Client, src: Chat, msg: Extract<ClientMessage, { t: 'handoff' }>) {
+    const m = msg.message;
+    if (!m || (!m.text.trim() && !m.files?.length && !m.images?.length)) throw new Error('Напишите сообщение — с него разговор и продолжится');
+    const mode = src.summary.mode ?? 'code';
+    if (mode === 'code') {
+      const want = msg.cwd || src.cwd;
+      if (!want) throw new Error('Выберите проект, в котором продолжить');
+      if (!fs.existsSync(want)) throw new Error(`папка не найдена: ${want}`);
+    }
+    await this.ensureLoaded(src);
+    const cwd = mode === 'chat' ? newChatDir() : msg.cwd || src.cwd;
+    const title = this.decorate(src.summary).title;
+    const file = await handoffFile(src, title, mode === 'chat' ? '' : cwd);
+    log.info(`continue ${src.id} → ${msg.agent} in ${cwd} (${src.state.items.length} items, ${file.size} B)`);
+    const shown: SendPayload = { ...m, text: stripContinueNote(m.text), files: [file, ...(m.files ?? [])] };
+    const id = await this.startChat(client, {
+      reqId: msg.reqId,
+      agent: msg.agent,
+      cwd,
+      settings: msg.settings,
+      message: { ...shown, text: withContinueNote(continueNote(src.summary, title, cwd, mode), shown.text) },
+      shown,
+      title,
+      meta: { handoffFrom: src.id },
+    });
+    store.setMeta(src.id, { handoffTo: id });
+    this.summaryChanged(src);
   }
 
   private busy(c: Chat): boolean {
@@ -770,7 +880,18 @@ export class Hub implements ChatSink {
         break;
       }
     }
+    // Older handoffs predate chatDir. Remember the absent partner's folder before forget() unlinks the pair.
+    const disabled = (cid: string) => !this.adapters[cid.split(':', 1)[0] as ChatAgent];
     for (const c of done) {
+      if (isOwnChatFolder(c.cwd)) {
+        const m = store.meta(c.id);
+        for (const other of [m.handoffFrom, m.handoffTo]) {
+          if (other && disabled(other) && !meta[other]?.chatDir) store.setMeta(other, { chatDir: c.cwd });
+        }
+        for (const [cid, other] of Object.entries(meta)) {
+          if (other.handoffFrom === c.id && disabled(cid) && !other.chatDir) store.setMeta(cid, { chatDir: c.cwd });
+        }
+      }
       this.chats.delete(c.id);
       store.forget(c.id);
       this.lastNotify.delete(c.id);
@@ -781,6 +902,12 @@ export class Hub implements ChatSink {
       }
       this.broadcast({ t: 'chatRemoved', chatId: c.id });
     }
+    // an imported chat is gone: the chats that continued it no longer show its dialogue above their own
+    if (done.some((c) => c.agent === 'imported')) {
+      for (const other of this.chats.values()) {
+        if (other.loaded && other.prefixSize) this.attachImported(other).then(() => this.reloaded(other)).catch(() => {});
+      }
+    }
     for (const c of left.values()) for (const f of files.get(c.id) ?? []) keep.add(f);
     const gone = new Set<string>();
     for (const c of done) for (const f of files.get(c.id) ?? []) if (!keep.has(f)) gone.add(f);
@@ -788,6 +915,10 @@ export class Hub implements ChatSink {
     // the conversation folder: only when no chat is left in it (a handoff goes on in the same folder) and every list is known
     const folders = new Set(done.filter((c) => this.decorate(c.summary).mode === 'chat').map((c) => c.cwd).filter(isOwnChatFolder));
     for (const dir of folders) {
+      if (Object.entries(meta).some(([cid, m]) => m.chatDir === dir && disabled(cid))) {
+        log.info(`delete: folder ${dir} kept — shared with a disabled agent`);
+        continue;
+      }
       const users = [...this.chats.values()].filter((c) => c.cwd && (path.resolve(c.cwd) === path.resolve(dir) || path.resolve(c.cwd).startsWith(path.resolve(dir) + path.sep)));
       if (users.length) {
         log.info(`delete: folder ${dir} kept — still used by ${users.map((c) => c.id).join(', ')}`);
@@ -833,6 +964,7 @@ export class Hub implements ChatSink {
       }
       if (!a.isLive(chat)) {
         chat.resetItems([]);
+        chat.setPrefix([]);
         chat.loaded = false;
       }
     }

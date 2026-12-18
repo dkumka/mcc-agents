@@ -56,7 +56,17 @@ export function DeleteDialog() {
           </DialogTitle>
           <DialogDescription className="line-clamp-2 break-words">«{c?.title ?? 'Чат'}»</DialogDescription>
         </DialogHeader>
-        {c && info && (
+        {c && info && c.agent === 'imported' && (
+          <div className="space-y-2 text-sm">
+            <p>С диска сервера сотрётся импортированная переписка и файлы, приложенные к ней.</p>
+            <p className="text-muted-foreground">
+              Чаты, в которых она продолжена, останутся — у них есть своя копия истории (файл в первом сообщении), но
+              импортированные сообщения над ними больше не будут показаны.
+            </p>
+            <p className="font-medium">Отменить нельзя — разве что импортировать снова. Чтобы просто убрать чат из списка — «В архив».</p>
+          </div>
+        )}
+        {c && info && c.agent !== 'imported' && (
           <div className="space-y-2 text-sm">
             <p>С диска сервера сотрётся:</p>
             <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
@@ -68,7 +78,7 @@ export function DeleteDialog() {
                 <li>
                   {info.others
                     ? `папка беседы ${shortPath(c.cwd)} останется — в ней ещё ${info.others} чат(а)`
-                    : `папка беседы ${shortPath(c.cwd)} со всеми файлами, которые в ней сделал агент`}
+                    : `папка беседы ${shortPath(c.cwd)} со всеми файлами, если ей не пользуется другой чат`}
                   ;
                 </li>
               )}
@@ -76,10 +86,10 @@ export function DeleteDialog() {
             </ul>
             {c.mode === 'code' && <p className="text-muted-foreground">Файлы проекта {shortPath(c.cwd)} не трогаются.</p>}
             <p className="font-medium">Отменить нельзя. Чтобы просто убрать чат из списка — «В архив».</p>
-            <label className="flex flex-col gap-1">Для подтверждения введите название чата<Input value={confirm} onChange={(e) => setConfirm(e.target.value)} className="h-11 text-base" autoComplete="off" /></label>
             {info.working && <p className="text-destructive">Агент сейчас работает — остановите его или дождитесь конца ответа.</p>}
           </div>
         )}
+        {c && <label className="flex flex-col gap-1">Для подтверждения введите название чата<Input value={confirm} onChange={(e) => setConfirm(e.target.value)} className="h-11 text-base" autoComplete="off" /></label>}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close} disabled={busy}>
             Отмена

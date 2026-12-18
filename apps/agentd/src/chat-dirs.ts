@@ -16,6 +16,10 @@ export function isChatDir(p?: string | null): boolean {
 
 const MARK = '<!-- Этот файл обновляет mcc-agents. Чтобы править его вручную, удалите эту строку. -->';
 
+/** How agents import dialogues from elsewhere (docs/IMPORT.md next to the daemon's code; the standalone archive has it too). */
+const sourceGuide = path.resolve(import.meta.dirname, '../../../docs/IMPORT.md');
+const IMPORT_GUIDE = fs.existsSync(sourceGuide) ? sourceGuide : path.join(config.home, 'dev/mcc/mcc-agents/docs/IMPORT.md');
+
 function instructions(): string {
   return `# Режим беседы (agents.mcc → «Чат»)
 
@@ -35,6 +39,8 @@ function instructions(): string {
 - Для фактов, цен, курсов, новостей и всего, что могло измениться, — ищи в интернете, а не отвечай по памяти.
 - Посчитать, проверить, преобразовать файл — можно запускать команды и скрипты (python3 и т.п.) в этой папке.
 - Ничего не меняй на сервере и в проектах \`~/dev\` без явной просьбы.
+- Просят импортировать переписку из других мест (архив чатов ChatGPT, Claude, Cursor и т.п.) в эту оболочку — делай по
+  \`${IMPORT_GUIDE.replace(config.home, '~')}\`.
 - Если в твоём контексте есть правила сервера разработки (devstack, стеки, деплой и т.п.) — они для работы в проектах
   \`~/dev\`, в беседе на них не ориентируйся. Если вопрос про сам сервер или его проекты — прочитай
   \`~/dev/DEV-ENVIRONMENT.md\`.

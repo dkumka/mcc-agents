@@ -1,5 +1,7 @@
 'use client';
 
+import { standalone } from '@/lib/installation';
+
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
@@ -27,8 +29,8 @@ import {
   FolderInputIcon,
   WorkflowIcon,
 } from 'lucide-react';
-import type { AgentCapabilities, AgentKind, ChatState, SendPayload } from '@mcc-agents/protocol';
-import { AGENT_NAME, AgentMark } from '@/components/agent-badge';
+import type { AgentCapabilities, ChatAgent, ChatState, SendPayload } from '@mcc-agents/protocol';
+import { AgentMark, chatSource } from '@/components/agent-badge';
 import { copyText } from '@/components/markdown';
 import { Button } from '@/components/ui/button';
 import { RenameDialog } from '@/components/chat-actions';
@@ -43,14 +45,16 @@ import { ui, useUi, type PanelTab } from '@/lib/ui';
 import { cn } from '@/lib/utils';
 import { ApprovalPanel } from './approval-panel';
 import { Composer } from './composer';
+import { ImportedContinue } from './imported-continue';
 import { MessageList } from './message-list';
 import { StatusBar } from './status-bar';
 import { TodoBar } from './todo-bar';
 
-export function useCaps(agent: AgentKind, cwd: string | undefined) {
+export function useCaps(agent: ChatAgent | undefined, cwd: string | undefined) {
   const [result, setResult] = useState<{ cwd: string; caps: AgentCapabilities } | null>(null);
   useEffect(() => {
-    if (!cwd) return;
+    // an imported chat has no CLI behind it: nothing to ask
+    if (!agent || agent === 'imported' || !cwd) return;
     let off = false;
     api.caps(agent, cwd)
       .then((c) => !off && setResult({ cwd, caps: c }))
@@ -89,7 +93,11 @@ function HandoffBanner({ from, to }: { from?: string; to?: string }) {
     >
       <ArrowRightLeftIcon className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1 truncate">
-        {from ? `Продолжение чата из ${AGENT_NAME[other.agent]}: «${other.title}»` : `Продолжен в ${AGENT_NAME[other.agent]}: «${other.title}»`}
+        {from
+          ? other.agent === 'imported'
+            ? `Продолжение импортированного чата «${other.title}» (${chatSource(other)})`
+            : `Продолжение чата из ${chatSource(other)}: «${other.title}»`
+          : `Продолжен в ${chatSource(other)}: «${other.title}»`}
       </span>
       <AgentMark agent={other.agent} className="size-3.5 text-[8px]" />
       <span className="shrink-0">Открыть →</span>
@@ -134,10 +142,12 @@ function RewindBanner({ chatId, from }: { chatId: string; from: string }) {
 }
 
 function Header({ state, caps }: { state: ChatState; caps: AgentCapabilities | null }) {
+  const canHandoff = useStore((s) => s.agents.length > 1);
   const s = state.summary;
   const [rename, setRename] = useState(false);
   const running = state.tasks.filter((t) => t.status === 'running').length;
-  const cmd = terminalCommand(s.agent, s.nativeId, s.cwd);
+  const imported = s.agent === 'imported';
+  const cmd = s.agent === 'imported' ? '' : terminalCommand(s.agent, s.nativeId, s.cwd);
   const isChat = s.mode === 'chat';
   const showWork = useUi((u) => u.work[s.mode ?? 'code']);
   return (
@@ -161,14 +171,16 @@ function Header({ state, caps }: { state: ChatState; caps: AgentCapabilities | n
               </button>
             )}
           </div>
-          <div className="truncate text-[11px] text-muted-foreground" title={s.cwd}>
-            {isChat ? ['Беседа', (caps && matchModel(caps.models, state.settings.model ?? s.model)?.label) ?? s.model].filter(Boolean).join(' · ') : `${baseName(s.cwd)} · ${shortPath(s.cwd)}`}
+          <div className="truncate text-[11px] text-muted-foreground" title={imported ? s.imported?.cwd ?? s.cwd : s.cwd}>
+            {imported ? chatSource(s) : shortPath(s.cwd)}
           </div>
         </div>
-        {!isChat && <PanelButton tab="changes" icon={GitCompareArrowsIcon} label="Изменения (git)" />}
-        <div className="hidden sm:contents">
-          <PanelButton tab="files" icon={FolderTreeIcon} label="Файлы" />
-        </div>
+        {!isChat && !!s.cwd && <PanelButton tab="changes" icon={GitCompareArrowsIcon} label="Изменения (git)" />}
+        {!!s.cwd && (
+          <div className="hidden sm:contents">
+            <PanelButton tab="files" icon={FolderTreeIcon} label="Файлы" />
+          </div>
+        )}
         {state.tasks.length > 0 && <PanelButton tab="tasks" icon={ActivityIcon} label="Фоновые задачи" badge={running || undefined} />}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -177,9 +189,11 @@ function Header({ state, caps }: { state: ChatState; caps: AgentCapabilities | n
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-64">
-            <DropdownMenuItem className="py-2.5 sm:hidden" onClick={() => ui.set({ panel: 'files' })}>
-              <FolderTreeIcon /> Файлы
-            </DropdownMenuItem>
+            {!!s.cwd && (
+              <DropdownMenuItem className="py-2.5 sm:hidden" onClick={() => ui.set({ panel: 'files' })}>
+                <FolderTreeIcon /> Файлы
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem className="py-2.5" onClick={() => store.meta(s.id, { pinned: !s.pinned })}>
               {s.pinned ? <PinOffIcon /> : <PinIcon />} {s.pinned ? 'Открепить' : 'Закрепить'}
             </DropdownMenuItem>
@@ -214,7 +228,7 @@ function Header({ state, caps }: { state: ChatState; caps: AgentCapabilities | n
                 <GitBranchIcon /> Форк чата…
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem
+            {!imported && <DropdownMenuItem
               className="py-2.5"
               onClick={() => {
                 store.meta(s.id, { notifyDone: !s.notifyDone });
@@ -225,7 +239,7 @@ function Header({ state, caps }: { state: ChatState; caps: AgentCapabilities | n
             >
               {s.notifyDone ? <BellRingIcon className="text-info" /> : <BellIcon />}
               {s.notifyDone ? 'Не сообщать, когда закончит' : 'Сообщить в Telegram, когда закончит'}
-            </DropdownMenuItem>
+            </DropdownMenuItem>}
             <DropdownMenuItem className="py-2.5" onClick={() => setArchived(s.id, !s.archived)}>
               {s.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />} {s.archived ? 'Вернуть из архива' : 'В архив'}
             </DropdownMenuItem>
@@ -252,7 +266,7 @@ export function ChatView({ chatId }: { chatId: string }) {
   const summary = useStore((s) => s.chats[chatId]);
   const limits = useStore((s) => s.limits);
   const connected = useStore((s) => s.connected);
-  const caps = useCaps(state?.summary.agent ?? summary?.agent ?? 'claude', state?.summary.cwd ?? summary?.cwd);
+  const caps = useCaps(state?.summary.agent ?? summary?.agent, state?.summary.cwd ?? summary?.cwd);
 
   useEffect(() => {
     if (state && document.visibilityState === 'visible') store.send({ t: 'seen', chatId });
@@ -303,6 +317,11 @@ export function ChatView({ chatId }: { chatId: string }) {
         </div>
       )}
       <MessageList state={state} />
+      {s.agent === 'imported' ? (
+        <div className="pb-safe shrink-0 border-t bg-background/95 pt-2 backdrop-blur md:border-t-0">
+          <ImportedContinue summary={s} />
+        </div>
+      ) : (
       <div className="pb-safe shrink-0 border-t bg-background/95 pt-2 backdrop-blur md:border-t-0">
         <TodoBar todos={state.todos} busy={busy} />
         <ApprovalPanel chatId={chatId} approvals={state.approvals} cwd={s.cwd} />
@@ -326,6 +345,7 @@ export function ChatView({ chatId }: { chatId: string }) {
         />
         <StatusBar usage={state.usage} limits={limits} agent={s.agent} model={state.settings.model} tasks={state.tasks} />
       </div>
+      )}
     </div>
   );
 }

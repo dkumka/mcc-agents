@@ -68,7 +68,7 @@ async function api(hub: Hub, req: http.IncomingMessage, res: http.ServerResponse
       }
       case '/api/caps': {
         const agent = q.get('agent') as AgentKind;
-        const a = hub.adapters[agent];
+        const a = config.agents.includes(agent) ? hub.adapters[agent] : undefined;
         if (!a) throw new HttpError(400, 'unknown agent');
         return json(res, 200, withLastChoice(await a.capabilities(q.get('cwd') || config.home), store.lastSettings(agent)));
       }
@@ -98,7 +98,7 @@ async function api(hub: Hub, req: http.IncomingMessage, res: http.ServerResponse
         return json(res, 200, await gitStatus(q.get('cwd') ?? ''));
       case '/api/output': {
         const chat = hub.peek(q.get('chatId') ?? '');
-        const it = chat?.get(q.get('itemId') ?? '');
+        const it = chat?.shownItem(q.get('itemId') ?? '');
         if (!it || it.kind !== 'tool') throw new HttpError(404, 'not found');
         return json(res, 200, { output: it.output ?? '' });
       }

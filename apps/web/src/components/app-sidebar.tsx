@@ -1,10 +1,10 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { ArchiveIcon, ArrowRightLeftIcon, CheckIcon, ChevronRightIcon, CodeXmlIcon, FolderPlusIcon, GitBranchIcon, MessageCircleIcon, MoonIcon, PinIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, SunIcon, TerminalIcon, WifiOffIcon, XIcon } from 'lucide-react';
 import { AGENTS, type ChatMode, type ChatSummary } from '@mcc-agents/protocol';
 import { ChatActions, ProjectActions } from '@/components/chat-actions';
-import { AGENT_NAME, AgentMark, StatusDot } from '@/components/agent-badge';
+import { AGENT_NAME, AgentMark, StatusDot, chatSource } from '@/components/agent-badge';
 import { LimitsInline, TERMINAL_URL } from '@/components/chat/status-bar';
 import { NewProjectDialog } from '@/components/new-project-dialog';
 import { ResizeHandle } from '@/components/resize-handle';
@@ -24,7 +24,7 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { useLongPress } from '@/hooks/use-long-press';
-import { projectLabel, shortPath, timeAgo } from '@/lib/format';
+import { baseName, projectLabel, shortPath, timeAgo } from '@/lib/format';
 import { haptic } from '@/lib/native';
 import { modeOf, store, useStore } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
@@ -36,7 +36,7 @@ const STATUS_LABEL: Partial<Record<ChatSummary['status'], string>> = { running: 
 function ChatMeta({ c, project, pin }: { c: ChatSummary; project?: string; pin?: boolean }) {
   const parts: React.ReactNode[] = [];
   if (project) parts.push(<span key="project" className="min-w-0 truncate">{project}</span>);
-  parts.push(<span key="agent">{AGENT_NAME[c.agent]}</span>);
+  parts.push(<span key="agent">{chatSource(c)}</span>);
   parts.push(<span key="time" className="tabular">{timeAgo(c.updatedAt)}</span>);
   const status = STATUS_LABEL[c.status] ?? (c.unread ? 'новое' : null);
   if (status)
@@ -191,7 +191,7 @@ function ModeSwitch({ mode }: { mode: ChatMode }) {
           onClick={() => mode !== m && store.switchMode(m)}
           className={cn(
             'flex items-center justify-center gap-1.5 rounded-md text-sm font-medium transition-colors',
-            isMobile ? 'h-9' : 'h-8',
+            isMobile ? 'h-10' : 'h-8',
             mode === m
               ? 'bg-background text-foreground shadow-sm dark:border dark:border-input dark:bg-input/30'
               : 'text-foreground/60 hover:text-foreground dark:text-muted-foreground dark:hover:text-foreground',
@@ -215,9 +215,11 @@ function ThemeSwitch() {
 }
 
 export function AppSidebar() {
+  const agents = useStore((s) => s.agents);
   const chats = useStore((s) => s.chats);
   const route = useStore((s) => s.route);
   const mode = useStore(modeOf);
+  const [importedOpen, setImportedOpen] = useState(() => typeof window !== 'undefined' && localStorage.getItem('importedOpen') === '1');
   const limits = useStore((s) => s.limits);
   const connected = useStore((s) => s.connected);
   const everConnected = useStore((s) => s.everConnected);
@@ -232,20 +234,26 @@ export function AppSidebar() {
   const activeId = route.kind === 'chat' ? route.chatId : null;
   const isPinnedCollapsed = pinnedCollapsed && !q;
 
-  const { pinned, groups, dated } = useMemo(() => {
+  const { pinned, groups, dated, imported } = useMemo(() => {
     const list = Object.values(chats)
       .filter((c) => (c.mode ?? 'code') === mode && !c.deleted && !c.projectDeleted)
       // hidden: the original of a rolled-back chat (or an undone rollback) — kept, not listed; the open one stays visible
       .filter((c) => !c.hidden || c.id === activeId)
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const ql = q.trim().toLowerCase();
-    const searched = ql ? list.filter((c) => c.title.toLowerCase().includes(ql) || (mode === 'code' && c.cwd.toLowerCase().includes(ql))) : list;
+    const searched = ql ? list.filter((c) => c.title.toLowerCase().includes(ql) || (mode === 'code' && c.cwd.toLowerCase().includes(ql)) || (!!c.imported && `${chatSource(c)} ${c.imported.cwd ?? ''}`.toLowerCase().includes(ql))) : list;
     const filtered = searched.filter((c) => archive ? c.archived || c.projectArchived : mode === 'code' || !c.archived);
     const pinned = archive ? [] : filtered.filter((c) => c.pinned && !c.archived && !c.projectArchived);
     const by = new Map<string, ChatSummary[]>();
     const dated = new Map<string, ChatSummary[]>();
+    // «Код»: imported chats with no project on this server — their own section, by the folder they had there
+    const imported: ChatSummary[] = [];
     for (const c of filtered) {
       if (mode === 'chat' && pinned.includes(c)) continue;
+      if (mode === 'code' && c.agent === 'imported' && !c.cwd) {
+        imported.push(c);
+        continue;
+      }
       const key = mode === 'chat' ? dateBucket(c.updatedAt) : c.cwd;
       const into = mode === 'chat' ? dated : by;
       const arr = into.get(key) ?? [];
@@ -253,7 +261,9 @@ export function AppSidebar() {
       into.set(key, arr);
     }
     const groups = [...by.entries()].sort((a, b) => Number(!!a[1][0].projectArchived) - Number(!!b[1][0].projectArchived) || b[1][0].updatedAt - a[1][0].updatedAt);
-    return { pinned, groups, dated: [...dated.entries()] };
+    const folder = (c: ChatSummary) => baseName(c.imported?.cwd ?? '') || 'Без папки';
+    imported.sort((a, b) => folder(a).localeCompare(folder(b), 'ru') || b.updatedAt - a.updatedAt);
+    return { pinned, groups, dated: [...dated.entries()], imported };
   }, [chats, q, mode, archive, activeId]);
 
   const pick = (id: string) => {
@@ -272,7 +282,7 @@ export function AppSidebar() {
           <div className="flex size-7 items-center justify-center rounded-md bg-foreground font-mono text-xs font-bold text-background">&gt;_</div>
           <div className="min-w-0 flex-1 leading-tight">
             <div className="text-sm font-semibold">mcc agents</div>
-            <div className="truncate text-[11px] text-muted-foreground">Claude Code · Codex · Antigravity · OpenCode</div>
+            <div className="truncate text-[11px] text-muted-foreground">{agents.map((a) => a === 'claude' ? 'Claude Code' : AGENT_NAME[a]).join(' · ')}</div>
           </div>
           {!connected && everConnected && <WifiOffIcon className="size-4 text-destructive" aria-label="нет связи" />}
           {isMobile && (
@@ -405,7 +415,45 @@ export function AppSidebar() {
             </SidebarGroup>
           );
         })}
-        {!groups.length && !dated.length && !pinned.length && (
+        {imported.length > 0 && (
+          <SidebarGroup className="py-1">
+            <SidebarGroupLabel
+              className="cursor-pointer select-none gap-1"
+              title="Импортированные чаты, для которых не нашлось проекта на сервере"
+              onClick={() =>
+                setImportedOpen((v) => {
+                  localStorage.setItem('importedOpen', v ? '0' : '1');
+                  return !v;
+                })
+              }
+            >
+              <ChevronRightIcon className={cn('size-3 transition-transform', (importedOpen || !!q.trim() || imported.some((c) => c.id === activeId)) && 'rotate-90')} />
+              <AgentMark agent="imported" className="size-3.5" /> Импортированные
+              <span className="ml-1 font-normal opacity-60 tabular">{imported.length}</span>
+            </SidebarGroupLabel>
+            {(importedOpen || !!q.trim() || imported.some((c) => c.id === activeId)) && (
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {imported.map((c, i) => {
+                    const folder = baseName(c.imported?.cwd ?? '') || 'Без папки';
+                    const head = i === 0 || folder !== (baseName(imported[i - 1].imported?.cwd ?? '') || 'Без папки');
+                    return (
+                      <Fragment key={c.id}>
+                        {head && (
+                          <li className="truncate px-2 pb-0.5 pt-1.5 text-[11px] text-muted-foreground" title={c.imported?.cwd}>
+                            {folder}
+                          </li>
+                        )}
+                        <ChatRow c={c} active={c.id === activeId} onPick={() => pick(c.id)} />
+                      </Fragment>
+                    );
+                  })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            )}
+          </SidebarGroup>
+        )}
+        {!groups.length && !dated.length && !pinned.length && !imported.length && (
           <div className="px-4 py-6 text-sm text-muted-foreground">
             {q ? 'Ничего не найдено' : !connected ? 'Подключаюсь…' : mode === 'chat' ? 'Бесед пока нет. Спросите о чём угодно — без проекта и папки.' : 'Чатов пока нет'}
           </div>
@@ -413,7 +461,7 @@ export function AppSidebar() {
       </SidebarContent>
       <SidebarFooter className="pb-safe gap-1 border-t">
         <div className="space-y-1 px-1 text-[11px] text-muted-foreground">
-          {AGENTS.map((a) => {
+          {agents.map((a) => {
             const l = limits.find((x) => x.agent === a);
             return (
               <div key={a} className="flex min-w-0 items-center gap-1.5">

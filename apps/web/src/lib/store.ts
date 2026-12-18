@@ -1,7 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
-import { HISTORY_PAGE_SIZE } from '@mcc-agents/protocol';
+import { AGENTS, HISTORY_PAGE_SIZE } from '@mcc-agents/protocol';
 import { checkAuth } from '@/lib/auth';
 import { haptic, hapticTick } from '@/lib/native';
 import type {
@@ -24,9 +24,9 @@ import type {
 export type Route = { kind: 'chat'; chatId: string } | { kind: 'new'; cwd?: string; agent?: AgentKind; mode?: ChatMode; draft?: string } | { kind: 'home' };
 
 /** Last mode the user was in ("Чат" / "Код"): used when the route itself doesn't say. */
-function storedMode(): ChatMode {
-  if (typeof window === 'undefined') return 'code';
-  return localStorage.getItem('mode') === 'chat' ? 'chat' : 'code';
+function storedMode(fallback: ChatMode): ChatMode {
+  const saved = localStorage.getItem('mode');
+  return saved === 'chat' || saved === 'code' ? saved : fallback;
 }
 
 /** Mode of what is on screen: the open chat's own mode, or the one in the address. */
@@ -43,6 +43,7 @@ export interface ChatViewState extends ChatSnapshot {
 interface State {
   connected: boolean;
   everConnected: boolean;
+  agents: AgentKind[];
   chats: Record<string, ChatSummary>;
   limits: AgentLimits[];
   states: Record<string, ChatViewState>;
@@ -60,7 +61,7 @@ function routeFromUrl(): Route {
   const chat = u.searchParams.get('chat');
   if (chat) return { kind: 'chat', chatId: chat };
   const mode = u.searchParams.get('mode');
-  const m = mode === 'chat' || mode === 'code' ? mode : undefined;
+  const m = mode === 'chat' || mode === 'code' ? mode : u.searchParams.has('cwd') ? 'code' : undefined;
   if (u.searchParams.has('new') || m)
     return { kind: 'new', cwd: u.searchParams.get('cwd') ?? undefined, agent: (u.searchParams.get('agent') as AgentKind) ?? undefined, mode: m, draft: u.searchParams.get('draft') ?? undefined };
   return { kind: 'home' };
@@ -80,7 +81,7 @@ function urlFor(r: Route): string {
 }
 
 class Store {
-  state: State = { connected: false, everConnected: false, chats: {}, limits: [], states: {}, route: { kind: 'home' }, prefs: null, mode: 'code' };
+  state: State = { connected: false, everConnected: false, agents: AGENTS, chats: {}, limits: [], states: {}, route: { kind: 'home' }, prefs: null, mode: 'code' };
   private listeners = new Set<Listener>();
   private ws: WebSocket | null = null;
   private retry = 500;
@@ -111,7 +112,7 @@ class Store {
   start() {
     if (this.started || typeof window === 'undefined') return;
     this.started = true;
-    this.set({ mode: storedMode() });
+    this.set({ mode: storedMode('code') });
     this.applyRoute(routeFromUrl());
     window.addEventListener('popstate', () => this.applyRoute(routeFromUrl()));
     document.addEventListener('visibilitychange', () => {
@@ -281,10 +282,21 @@ class Store {
 
   private onMessage(m: ServerMessage) {
     switch (m.t) {
+      case 'hello': {
+        const agents = m.agents?.length ? m.agents : AGENTS;
+        const { route, everConnected } = this.state;
+        const mode = everConnected ? this.state.mode : (route.kind === 'new' && route.mode) || storedMode(m.defaultMode ?? 'code');
+        // A daemon restart can disable an agent while a browser still has its chat open.
+        const states = Object.fromEntries(
+          Object.entries(this.state.states).filter(([, s]) => s.summary.agent === 'imported' || agents.includes(s.summary.agent)),
+        );
+        this.set({ agents, mode, states, everConnected: true });
+        return;
+      }
       case 'chats': {
         const chats: Record<string, ChatSummary> = {};
         for (const c of m.chats) chats[c.id] = c;
-        this.set({ chats });
+        this.set({ chats, everConnected: true });
         this.syncOpenChatMode();
         return;
       }
@@ -528,11 +540,14 @@ class Store {
     });
   }
 
-  /** Continue `chatId` in another agent: a new chat whose first message carries the history as a file. */
-  handoff(chatId: string, agent: AgentKind, settings: ChatSettings, note?: string, cwd?: string): Promise<string> {
+  /**
+   * Continue `chatId` in another agent: a new chat whose first message carries the history as a file.
+   * An imported chat: `go.message` — the user's next message, `go.cwd` — the project (code chats).
+   */
+  handoff(chatId: string, agent: AgentKind, settings: ChatSettings, note?: string, go?: { cwd?: string; message?: SendPayload }): Promise<string> {
     const reqId = Math.random().toString(36).slice(2);
     return new Promise((resolve, reject) => {
-      if (!this.send({ t: 'handoff', reqId, chatId, agent, settings, note, cwd })) return reject(new Error('Нет соединения с сервером'));
+      if (!this.send({ t: 'handoff', reqId, chatId, agent, settings, note, ...go })) return reject(new Error('Нет соединения с сервером'));
       const timer = setTimeout(() => {
         this.waitingCreate.delete(reqId);
         reject(new Error('Сервер не ответил'));

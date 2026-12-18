@@ -1,7 +1,14 @@
-import type { AgentKind, ChatStatus } from '@mcc-agents/protocol';
+import { ArrowDownIcon } from 'lucide-react';
+import type { AgentKind, ChatAgent, ChatStatus, ChatSummary } from '@mcc-agents/protocol';
 import { cn } from '@/lib/utils';
 
 export const AGENT_NAME: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
+
+/** Who had the chat: the agent's name, or for an imported chat — where it came from («Cursor · MacBook»). */
+export function chatSource(c: Pick<ChatSummary, 'agent' | 'imported'>): string {
+  if (c.agent === 'imported') return [c.imported?.app || 'Импорт', c.imported?.host].filter(Boolean).join(' · ');
+  return AGENT_NAME[c.agent];
+}
 
 const MARK: Record<AgentKind, { letter: string; cls: string }> = {
   claude: { letter: 'C', cls: 'bg-claude' },
@@ -10,8 +17,22 @@ const MARK: Record<AgentKind, { letter: string; cls: string }> = {
   opencode: { letter: 'O', cls: 'bg-opencode text-background' },
 };
 
-/** Small square mark: orange "C" for Claude, slate "X" for Codex, blue "A" for Antigravity, near-black "O" for OpenCode. */
-export function AgentMark({ agent, className }: { agent: AgentKind; className?: string }) {
+/**
+ * Small square mark: orange "C" for Claude, slate "X" for Codex, blue "A" for Antigravity, near-black "O" for OpenCode;
+ * an imported chat — a white down arrow on black.
+ */
+export function AgentMark({ agent, className }: { agent: ChatAgent; className?: string }) {
+  if (agent === 'imported')
+    return (
+      <span
+        role="img"
+        aria-label="Импортированный чат"
+        title="Импортированный чат"
+        className={cn('inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-black text-white', className)}
+      >
+        <ArrowDownIcon className="size-2.5!" strokeWidth={3} aria-hidden="true" />
+      </span>
+    );
   return (
     <span
       aria-label={AGENT_NAME[agent]}

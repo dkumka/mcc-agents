@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRightLeftIcon, FolderInputIcon, Loader2Icon } from 'lucide-react';
 import { toast } from 'sonner';
-import { AGENTS, type AgentKind, type ChatSettings, type ProjectInfo } from '@mcc-agents/protocol';
+import { type AgentKind, type ChatSettings, type ProjectInfo } from '@mcc-agents/protocol';
 import { AGENT_NAME } from '@/components/agent-badge';
 import { NewProjectDialog } from '@/components/new-project-dialog';
 import { Button } from '@/components/ui/button';
@@ -28,8 +28,9 @@ export function openHandoff(chatId: string) {
 export function HandoffDialog() {
   const req = useUi((s) => s.handoff);
   const src = useStore((s) => (req ? s.chats[req.chatId] : undefined));
+  const agents = useStore((s) => s.agents);
   const toProject = !!req?.project;
-  const others = useMemo(() => (toProject ? [...AGENTS] : AGENTS.filter((a) => a !== src?.agent)), [src?.agent, toProject]);
+  const others = useMemo(() => (toProject ? [...agents] : agents.filter((a) => a !== src?.agent)), [agents, src?.agent, toProject]);
   const [agent, setAgent] = useState<AgentKind>('codex');
   const [settings, setSettings] = useState<ChatSettings>({});
   const [note, setNote] = useState('');
@@ -41,7 +42,7 @@ export function HandoffDialog() {
 
   useEffect(() => {
     if (!req || !src) return;
-    setAgent((a) => (toProject ? src.agent : others.includes(a) ? a : others[0]));
+    setAgent((a) => (toProject && src.agent !== 'imported' ? src.agent : others.includes(a) ? a : others[0]));
     setNote('');
     setBusy(false);
   }, [req, src, others, toProject]);
@@ -74,7 +75,7 @@ export function HandoffDialog() {
     try {
       const clean = Object.fromEntries(Object.entries(settings).filter(([, v]) => v)) as ChatSettings;
       if (agent === 'claude' && clean.model === 'default') delete clean.model;
-      const id = await store.handoff(req.chatId, agent, clean, note, toProject ? cwd : undefined);
+      const id = await store.handoff(req.chatId, agent, clean, note, toProject ? { cwd } : undefined);
       close();
       if (toProject) localStorage.setItem('lastCwd', cwd);
       store.navigate({ kind: 'chat', chatId: id });
@@ -146,7 +147,7 @@ export function HandoffDialog() {
           </div>
           {running && <p className="text-xs text-warning">Агент ещё работает — дождитесь конца ответа или остановите его.</p>}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={close}>
+            <Button type="button" className="min-h-10" variant="outline" onClick={close}>
               Отмена
             </Button>
             <Button type="submit" disabled={busy || running || !caps?.available || (toProject && !cwd)}>

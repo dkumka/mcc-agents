@@ -116,6 +116,7 @@ export class AntigravityAdapter extends AcpAdapter {
     // agy: cancelling (or closing) a session stops its background tasks (its own log: kill_background_tasks=true)
     this.cancelKillsBackground = true;
     this.modes = STATIC_MODES.map((m) => modeInfo(m));
+    if (this.unavailableReason()) store.clearLimits(AGENT);
     this.wire();
     // deleted conversations' summaries (see purge.ts) go for good while no agy acp of ours runs: at start (before the first
     // spawn) and each time the process has exited (before it comes back)
@@ -128,6 +129,22 @@ export class AntigravityAdapter extends AcpAdapter {
       this.log.info(`restarting agy acp: summary rows of ${store.agyPurge().length} deleted conversation(s) to purge`);
       this.acp.recycle();
     }, 60_000).unref();
+  }
+
+  // Keep the agent selectable even on installations without the optional CLI.
+  unavailableReason(): string | undefined {
+    const bin = config.agyBin;
+    const paths = bin.includes('/') ? [bin] : (process.env.PATH ?? '').split(path.delimiter).map((dir) => path.join(dir, bin));
+    if (!paths.some((p) => fs.existsSync(p))) return 'Antigravity CLI не установлен';
+  }
+
+  override async list() {
+    if (this.unavailableReason()) return [];
+    return super.list();
+  }
+
+  override refreshUsage() {
+    if (!this.unavailableReason()) super.refreshUsage();
   }
 
   // ------------------------------------------------------------ delete
@@ -311,6 +328,8 @@ export class AntigravityAdapter extends AcpAdapter {
   }
 
   async capabilities(): Promise<AgentCapabilities> {
+    const error = this.unavailableReason();
+    if (error) return { agent: AGENT, available: false, error, models: [], permissionModes: [], defaults: {}, commands: [] };
     if (this.capsCache && Date.now() - this.capsCache.at < 10 * 60_000) return this.capsCache.caps;
     try {
       await this.acp.start();

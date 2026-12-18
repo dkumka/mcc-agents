@@ -63,7 +63,7 @@ const Item = memo(function Item({
     case 'thinking':
       return <ThinkingBlock item={item} />;
     case 'notice':
-      return <NoticeLine item={item} />;
+      return item.imported && item.id === 'imp:end' ? <ImportDivider text={item.text} /> : <NoticeLine item={item} />;
     case 'tool': {
       const kids = tree?.get(item.id);
       return (
@@ -76,6 +76,17 @@ const Item = memo(function Item({
     }
   }
 });
+
+/** Between the imported dialogue (above) and its continuation in a real agent. */
+function ImportDivider({ text }: { text: string }) {
+  return (
+    <div className="my-2 flex items-center gap-3 text-[11px] text-muted-foreground" role="separator">
+      <span className="h-px flex-1 bg-border" />
+      <span className="max-w-[80%] text-center leading-snug">{text}</span>
+      <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
 
 function secs(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -340,7 +351,8 @@ export function MessageList({ state, footer }: { state: ChatViewState; footer?: 
     setShowDown(dist > 80);
   };
 
-  const firstUserId = useMemo(() => state.history?.firstUserId ?? state.items.find((i) => i.kind === 'user')?.id ?? null, [state.items, state.history]);
+  // the chat's own first message: steps of an imported dialogue shown above it don't count
+  const firstUserId = useMemo(() => state.history?.firstUserId ?? state.items.find((i) => i.kind === 'user' && !i.imported)?.id ?? null, [state.items, state.history]);
   const anyBusy = busy || state.summary.status === 'waiting';
   // Antigravity (ACP) has no fork / rewind
   const actions = useMemo(() => ({ chatId, firstUserId, busy: anyBusy, branching: canBranch(chatId) }), [chatId, firstUserId, anyBusy]);
@@ -367,7 +379,7 @@ export function MessageList({ state, footer }: { state: ChatViewState; footer?: 
         <TaskPrompt.Provider value={(text) => {
           const draft = crypto.randomUUID();
           localStorage.setItem(`draft:task:${draft}`, text);
-          store.navigate({ kind: 'new', agent: state.summary.agent, cwd: state.summary.cwd, mode: state.summary.mode ?? 'code', draft });
+          store.navigate({ kind: 'new', agent: state.summary.agent === 'imported' ? undefined : state.summary.agent, cwd: state.summary.cwd, mode: state.summary.mode ?? 'code', draft });
         }}>
         <FileBase.Provider value={state.summary.cwd}>
         <FileHints.Provider value={hints}>
@@ -391,7 +403,7 @@ export function MessageList({ state, footer }: { state: ChatViewState; footer?: 
                 <WorkGroup items={r.items} live={liveFold && r === lastRow} since={workingSince} chatId={chatId} cwd={state.summary.cwd} tree={tree} />
               </div>
             ) : (
-              <div key={r.item.id} data-message={r.item.id} className={cn('min-w-0', r.item.kind === 'user' && 'mt-2')}>
+              <div key={r.item.id} data-message={r.item.id} className={cn('min-w-0', r.item.kind === 'user' && 'mt-2', r.item.imported && r.item.id !== 'imp:end' && 'opacity-75')}>
                 <Item item={r.item} chatId={chatId} cwd={state.summary.cwd} tree={tree.has(r.item.id) ? tree : undefined} />
               </div>
             ),

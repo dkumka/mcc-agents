@@ -17,7 +17,7 @@ const log = logger('uploads');
 export const UPLOADS_DIR = path.join(config.dataDir, 'uploads');
 export const MAX_UPLOAD = MAX_UPLOAD_BYTES;
 
-function safeName(raw: string): string {
+export function safeName(raw: string): string {
   const base = path.basename(raw.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f/]/g, '').trim();
   const clean = base.replace(/^\.+/, '') || 'file';
   if (clean.length <= 120) return clean;
@@ -149,8 +149,27 @@ export function textWithFiles(p: SendPayload): string {
   return `${p.text}\n\n${OPEN}\nПользователь приложил файлы (они на диске; прочитай нужные сам — для .docx/.xlsx/.pdf и т.п. используй подходящие инструменты):\n${lines.join('\n')}\n${CLOSE}`;
 }
 
-/** Inverse for history: split the block off the text into AttachedFile entries. */
-export function splitFiles(text: string): { text: string; files: AttachedFile[] } {
+const CONTINUE_OPEN = '<mcc_continue>';
+const CONTINUE_CLOSE = '</mcc_continue>';
+
+/**
+ * The first message of a chat that continues an imported dialogue: what the agent must know (the history is in the
+ * attached file, paths there are from another computer…) goes before the user's own words in a block the UI hides.
+ */
+export function withContinueNote(note: string, text: string): string {
+  return `${CONTINUE_OPEN}\n${note.trim()}\n${CONTINUE_CLOSE}\n\n${text}`;
+}
+
+/** The user's own words: without the continuation note. */
+export function stripContinueNote(text: string): string {
+  if (!text.startsWith(CONTINUE_OPEN)) return text;
+  const j = text.indexOf(CONTINUE_CLOSE);
+  return j < 0 ? text : text.slice(j + CONTINUE_CLOSE.length).replace(/^\s+/, '');
+}
+
+/** Inverse for history: split the block off the text into AttachedFile entries (and drop a continuation note). */
+export function splitFiles(raw: string): { text: string; files: AttachedFile[] } {
+  const text = stripContinueNote(raw.replace(/^\s+(?=<mcc_continue>)/, ''));
   const i = text.lastIndexOf(OPEN);
   const j = text.lastIndexOf(CLOSE);
   if (i < 0 || j < i) return { text, files: [] };

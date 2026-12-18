@@ -36,6 +36,7 @@ import { browserImage, fileKind, fmtSize, rawUrl, resolvePath } from '@/lib/file
 import { duration, shortPath, tokens } from '@/lib/format';
 import { displayOption, extractQuestionsFromInput } from '@/lib/questions';
 import { ui } from '@/lib/ui';
+import { useStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
 
 const ICONS: Record<ToolCategory, typeof TerminalIcon> = {
@@ -96,7 +97,8 @@ function UserActions({ item }: { item: UserItem }) {
   const ctx = useContext(MessageActions);
   if (!ctx) return null;
   // before the very first message there is no dialogue to keep
-  const canBranch = ctx.branching && item.id !== ctx.firstUserId;
+  // a message of an imported dialogue (above a continuation) is not this chat's: copy only
+  const canBranch = ctx.branching && !item.imported && item.id !== ctx.firstUserId;
   const why = ctx.busy ? 'Дождитесь конца ответа' : undefined;
   const btn =
     'inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40';
@@ -195,7 +197,8 @@ const LIMIT_RE = /usage limit|rate.?limit|limit reached|hit your( usage)? limit|
 
 export function NoticeLine({ item }: { item: NoticeItem }) {
   const ctx = useContext(MessageActions);
-  const limit = item.level !== 'info' && LIMIT_RE.test(item.text);
+  const canHandoff = useStore((s) => s.agents.length > 1);
+  const limit = item.level !== 'info' && !item.imported && !ctx?.chatId.startsWith('imported:') && LIMIT_RE.test(item.text);
   return (
     <div
       className={cn(
@@ -206,7 +209,7 @@ export function NoticeLine({ item }: { item: NoticeItem }) {
       {item.level === 'error' ? <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" /> : <span className="mt-1.5 size-1 shrink-0 rounded-full bg-current" />}
       <span className="min-w-0 flex-1">
         <span className="whitespace-pre-wrap break-anywhere">{item.text}</span>
-        {limit && ctx && (
+        {limit && ctx && canHandoff && (
           <button
             type="button"
             onClick={() => ui.set({ handoff: { chatId: ctx.chatId } })}

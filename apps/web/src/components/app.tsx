@@ -46,6 +46,8 @@ function Panel() {
 
 export function App() {
   useAppViewport();
+  const ready = useStore((s) => s.everConnected);
+  const agents = useStore((s) => s.agents);
   const route = useStore((s) => s.route);
   const mode = useStore(modeOf);
   useEffect(() => {
@@ -57,6 +59,9 @@ export function App() {
     return () => document.removeEventListener('visibilitychange', wake);
   }, []);
 
+  // Wait for the server's agent list before mounting pickers or requesting capabilities.
+  if (!ready) return <div className="app-h grid place-items-center text-sm text-muted-foreground" role="status">Подключение…</div>;
+  const initialAgent = route.kind === 'new' && route.agent && agents.includes(route.agent) ? route.agent : undefined;
   return (
     <SidebarProvider className="app-h min-h-0 overflow-hidden" style={{ '--sidebar-width': 'var(--sidebar-w, 16rem)' } as React.CSSProperties}>
       <AppSidebar />
@@ -66,7 +71,7 @@ export function App() {
             {route.kind === 'chat' ? (
               <ChatView key={route.chatId} chatId={route.chatId} />
             ) : (
-              <NewChat key={route.kind === 'new' ? route.draft : undefined} draft={route.kind === 'new' ? route.draft : undefined} mode={mode} initialCwd={route.kind === 'new' ? route.cwd : undefined} initialAgent={route.kind === 'new' ? route.agent : undefined} />
+              <NewChat key={agents.join(',') + (route.kind === 'new' ? route.draft ?? '' : '')} draft={route.kind === 'new' ? route.draft : undefined} mode={mode} initialCwd={route.kind === 'new' ? route.cwd : undefined} initialAgent={initialAgent} />
             )}
           </div>
           <Panel />
@@ -74,7 +79,7 @@ export function App() {
       </SidebarInset>
       <FileViewer />
       <ForkDialog />
-      <HandoffDialog />
+      {agents.length > 0 && <HandoffDialog />}
       <DeleteDialog />
       <DebugOverlay />
     </SidebarProvider>

@@ -1,15 +1,15 @@
 import type { AgentKind } from '@mcc-agents/protocol';
 
-const HOME = '/home/klemid';
+import { HOME } from '@/lib/installation';
 
 /** Fork / rewind from a message: Claude and Codex (Antigravity's and OpenCode's ACP have no fork point). */
 export function canBranch(chatId: string): boolean {
   return chatId.startsWith('claude:') || chatId.startsWith('codex:');
 }
 
-/** «Форк чата…» (the whole conversation): also OpenCode (`session/fork`); not Antigravity. */
+/** «Форк чата…» (the whole conversation): also OpenCode (`session/fork`); not Antigravity, not an imported chat. */
 export function canForkWhole(chatId: string): boolean {
-  return !chatId.startsWith('antigravity:');
+  return !chatId.startsWith('antigravity:') && !chatId.startsWith('imported:');
 }
 
 export function shortPath(p: string, cwd?: string): string {
@@ -77,10 +77,12 @@ export function duration(ms?: number | null): string {
   return `${Math.floor(s / 60)} мин ${Math.round(s % 60)} с`;
 }
 
+export const resumeCommand: Record<AgentKind, string> = {
+  claude: 'claude --resume', codex: 'codex resume', antigravity: 'agy --conversation', opencode: 'opencode -s',
+};
+
 export function terminalCommand(agent: AgentKind, nativeId: string, cwd: string): string {
-  if (agent === 'antigravity') return `cd ${cwd} && agy --conversation ${nativeId}`;
-  if (agent === 'opencode') return `cd ${cwd} && opencode -s ${nativeId}`;
-  return agent === 'claude' ? `cd ${cwd} && claude --resume ${nativeId}` : `cd ${cwd} && codex resume ${nativeId}`;
+  return `cd ${cwd} && ${resumeCommand[agent]} ${nativeId}`;
 }
 
 /**

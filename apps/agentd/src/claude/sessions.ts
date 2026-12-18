@@ -6,6 +6,7 @@ import { config } from '../config.ts';
 import { logger } from '../log.ts';
 import type { Chat } from '../chat.ts';
 import { ClaudeNormalizer } from './normalize.ts';
+import { stripContinueNote } from '../uploads.ts';
 
 const log = logger('claude-sessions');
 
@@ -53,7 +54,8 @@ function promptOf(line: string): string | undefined {
       if (c.some((b: { type?: string }) => b?.type === 'tool_result')) return;
       text = c.filter((b: { type?: string }) => b?.type === 'text').map((b: { text: string }) => b.text).join(' ');
     }
-    text = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+    // a continuation of an imported chat starts with a hidden note: the user's own words come after it
+    text = stripContinueNote(text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim());
     if (!text || text.startsWith('<') || text.startsWith('[Image') || text.startsWith('[Request interrupted')) return;
     return text;
   } catch {

@@ -26,6 +26,8 @@ export interface ChatMeta {
   /** «Продолжить в другом агенте»: continues that chat / was last continued in that chat. */
   handoffFrom?: string;
   handoffTo?: string;
+  /** Shared conversation folder, retained even when this agent is disabled. */
+  chatDir?: string;
 }
 
 interface StoreData {
@@ -185,10 +187,15 @@ export const store = {
     save();
   },
   limits(): AgentLimits[] {
-    return Object.values(data.limits);
+    return Object.values(data.limits).filter((l) => config.agents.includes(l.agent));
   },
   setLimits(l: AgentLimits) {
     data.limits[l.agent] = l;
+    save();
+  },
+  clearLimits(agent: string) {
+    if (!data.limits[agent]) return;
+    delete data.limits[agent];
     save();
   },
   window(model: string | undefined): number | undefined {
