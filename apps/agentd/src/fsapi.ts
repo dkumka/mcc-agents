@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DirEntry, GitStatus } from '@mcc-agents/protocol';
+import { scratchpadImage } from './claude/scratchpad.ts';
 import { allowedPath, config } from './config.ts';
 
 function run(cmd: string, args: string[], cwd: string, maxBuffer = 8 * 1024 * 1024): Promise<{ out: string; code: number }> {
@@ -13,7 +14,7 @@ function run(cmd: string, args: string[], cwd: string, maxBuffer = 8 * 1024 * 10
   });
 }
 
-export function check(p: string | null | undefined): string {
+export function check(p: string | null | undefined, mode?: 'raw'): string {
   if (!p) throw new HttpError(400, 'path required');
   const abs = path.resolve(p);
   let real: string;
@@ -25,7 +26,7 @@ export function check(p: string | null | undefined): string {
     if (code === 'EACCES' || code === 'EPERM') throw new HttpError(403, 'нет доступа');
     throw new HttpError(404, 'файл не найден');
   }
-  if (!allowedPath(real)) throw new HttpError(403, 'path not allowed');
+  if (!allowedPath(real) && !(mode === 'raw' && abs === real && scratchpadImage(real))) throw new HttpError(403, 'path not allowed');
   return real;
 }
 

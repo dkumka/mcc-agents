@@ -84,7 +84,7 @@ function thumbnail(abs: string, st: fs.Stats): Promise<string | null> {
 // ---------------------------------------------------------------- GET/HEAD /api/raw?path=…[&dl=1][&thumb=1][&name=…]
 
 export async function serveRaw(req: http.IncomingMessage, res: http.ServerResponse, q: URLSearchParams) {
-  const abs = check(q.get('path'));
+  const abs = check(q.get('path'), 'raw');
   let st = fs.statSync(abs);
   if (!st.isFile()) throw new HttpError(400, 'not a file');
   let file = abs;

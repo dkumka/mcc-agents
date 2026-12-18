@@ -56,7 +56,7 @@ const Item = memo(function Item({
     case 'assistant':
       return (
         <div className="min-w-0">
-          <Markdown text={item.text} taskPrompts />
+          <Markdown text={item.text} assistantReply />
           {item.streaming && <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-foreground/60 align-middle" />}
         </div>
       );

@@ -39,19 +39,24 @@ export default async function checkImages({ page, url }) {
   await page.goto(new URL('/?chat=' + chatId, url).href);
   const images = page.locator('.md img');
   await images.nth(1).waitFor();
+  const shot = '/tmp/claude-1000/-home-agent-project/11111111-2222-3333-4444-555555555555/scratchpad/кадр 1.png';
   send({ t: 'item', index: 1, item: {
     id: '2', kind: 'assistant',
-    text: '![Три](./3%20a.gif) ![Сайт](https://cdn.example/test) ![Нет](missing.png)\n\n`![Пример](a b.png)`',
+    text: '![Три](./3%20a.gif) ![Сайт](https://cdn.example/test) ![Нет](missing.png)\n\n`![Пример](a b.png)`\n\nСнимок `' + shot + '` и ещё раз `' + shot + '`.\n\n```\n' + shot + '\n```',
   } });
   await page.getByText('Изображение недоступно — Нет').waitFor();
-  assert.equal(await images.count(), 4);
+  assert.equal(await images.count(), 5);
   await images.evaluateAll((els) => Promise.all(els.map((el) => el.decode())));
   for (const [i, name] of ['1.png', 'два файла.png', '3 a.gif'].entries()) {
     const src = new URL(await images.nth(i).getAttribute('src'), url);
     assert.equal(src.pathname, '/api/raw');
     assert.equal(src.searchParams.get('path'), cwd + '/' + name);
   }
-  assert.equal(await images.last().getAttribute('src'), 'https://cdn.example/test');
+  assert.equal(await images.nth(3).getAttribute('src'), 'https://cdn.example/test');
+  const src = new URL(await images.last().getAttribute('src'), url);
+  assert.equal(src.pathname, '/api/raw');
+  assert.equal(src.searchParams.get('path'), shot);
+  assert.equal(await page.locator('.md a').first().getAttribute('href'), src.pathname + src.search);
   await page.getByRole('button', { name: 'Открыть изображение — Один' }).click();
   const viewer = page.getByRole('dialog');
   await viewer.locator('img').waitFor();

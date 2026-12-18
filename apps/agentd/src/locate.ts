@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { scratchpadImage } from './claude/scratchpad.ts';
 import { allowedPath, config } from './config.ts';
 
 /** What the file viewer gets before it opens a path an agent mentioned. */
@@ -36,7 +37,7 @@ function stat(p: string): Omit<Located, 'matches'> {
     const code = (e as NodeJS.ErrnoException).code;
     return { path: p, status: code === 'EACCES' || code === 'EPERM' ? 'eacces' : 'not_found' };
   }
-  if (!allowedPath(p)) return { path: p, status: 'forbidden' };
+  if (!allowedPath(p) && !scratchpadImage(p)) return { path: p, status: 'forbidden' };
   if (!st.isFile()) return { path: p, status: 'not_file' };
   try {
     fs.accessSync(p, fs.constants.R_OK);

@@ -3,7 +3,7 @@
 import { createContext, memo, useContext, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
-import type { Root } from 'mdast';
+import type { Parents, Root } from 'mdast';
 import { findAndReplace } from 'mdast-util-find-and-replace';
 import remarkGfm from 'remark-gfm';
 import { CheckIcon, CopyIcon } from 'lucide-react';
@@ -101,6 +101,8 @@ function FilePathCode({ text }: { text: string }) {
   );
 }
 
+const scratchpadPath = /^\/tmp\/claude-\d+\/[^/]+\/[^/]+\/scratchpad\/[^/]+\.(?:png|jpe?g|gif|webp)$/i;
+
 function LinkOrFile({ href, children }: { href?: string; children?: React.ReactNode }) {
   const cwd = useContext(FileBase);
   let target = href ?? '';
@@ -111,7 +113,8 @@ function LinkOrFile({ href, children }: { href?: string; children?: React.ReactN
       target = decodeURI(href);
     } catch {}
     // file:// is a file whatever its name (Makefile, no extension); a plain link target only if it looks like one
-    if (fileUrl || looksLikeFile(target)) path = resolvePath(target, cwd ?? '/');
+    if (scratchpadPath.test(target)) path = imagePath(href, cwd);
+    else if (fileUrl || looksLikeFile(target)) path = resolvePath(target, cwd ?? '/');
   }
   const ref = useFileRef(target, path);
   if (path && isWorkspace(path)) return <span>{children} <WorkspaceActions path={path} /></span>;
@@ -215,6 +218,30 @@ function remarkImageSpaces() {
   };
 }
 
+// Claude often writes scratchpad screenshots as inline code. Keep the names
+// clickable in the sentence and show the screenshots together just below it.
+function remarkScratchpadImages() {
+  function scan(node: Parents) {
+    if (node.type === 'paragraph') {
+      const images = new Set<string>();
+      for (const child of node.children) {
+        if (child.type === 'image') images.add(child.url);
+      }
+      const previews = new Map<string, string>();
+      node.children = node.children.map((child) => {
+        if (child.type !== 'inlineCode' || !scratchpadPath.test(child.value)) return child;
+        const url = encodeURI(child.value).replaceAll('#', '%23').replaceAll('?', '%3F');
+        if (!images.has(url) && !images.has(child.value)) previews.set(url, baseName(child.value));
+        return { type: 'link', url, children: [{ type: 'text', value: baseName(child.value) }] };
+      });
+      for (const [url, alt] of previews) node.children.push({ type: 'image', url, alt });
+      return;
+    }
+    for (const child of node.children) if ('children' in child) scan(child);
+  }
+  return scan;
+}
+
 const InsideLink = createContext(false);
 
 function MarkdownImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
@@ -278,11 +305,11 @@ const components: Components = {
   },
 };
 
-export const Markdown = memo(function Markdown({ text, className, taskPrompts = false }: { text: string; className?: string; taskPrompts?: boolean }) {
+export const Markdown = memo(function Markdown({ text, className, assistantReply = false }: { text: string; className?: string; assistantReply?: boolean }) {
   const renderedText = writingBlocks(text);
   return (
     <div className={cn('md min-w-0 text-[15px] md:text-sm', className)}>
-      <ReactMarkdown urlTransform={linkUrl} remarkPlugins={[remarkGfm, remarkImageSpaces]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={taskPrompts ? { ...components, pre({ node, children }) {
+      <ReactMarkdown urlTransform={linkUrl} remarkPlugins={assistantReply ? [remarkGfm, remarkImageSpaces, remarkScratchpadImages] : [remarkGfm, remarkImageSpaces]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={assistantReply ? { ...components, pre({ node, children }) {
         const child = node?.children[0];
         if (child?.type === 'element' && child.properties.className instanceof Array && child.properties.className.includes('language-mcc-task')) {
           const start = node?.position?.start.offset;
