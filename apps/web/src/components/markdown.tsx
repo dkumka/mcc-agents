@@ -3,10 +3,12 @@
 import { createContext, memo, useContext, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
+import type { Root } from 'mdast';
+import { findAndReplace } from 'mdast-util-find-and-replace';
 import remarkGfm from 'remark-gfm';
 import { CheckIcon, CopyIcon } from 'lucide-react';
 import { api, type Located, type LocateQuery } from '@/lib/api';
-import { baseName, isBareName, isWorkspace, linkUrl, looksLikeFile, rawUrl as rawUrlFor, relOf, resolvePath, workspaceUrl } from '@/lib/files';
+import { baseName, imagePath, isBareName, isWorkspace, linkUrl, looksLikeFile, rawUrl as rawUrlFor, relOf, resolvePath, workspaceUrl } from '@/lib/files';
 import { writingBlocks } from '@/lib/writing-blocks';
 import { taskPrompt } from '@/lib/task-prompt';
 import { ui } from '@/lib/ui';
@@ -197,6 +199,50 @@ function PromptBlock({ text }: { text: string }) {
   </div>;
 }
 
+// CommonMark leaves unquoted destinations with spaces as text. Recover only local
+// image syntax in prose, keeping code, escaped examples and block offsets intact.
+function remarkImageSpaces() {
+  return (tree: Root, file: { value: unknown }) => {
+    const source = String(file.value);
+    findAndReplace(tree, [
+      /!\[([^\]\n]*)\]\(([^()<>\n]+\.(?:png|jpe?g|webp|gif))\)/gi,
+      (match, alt, url, info) => {
+        const start = info.stack.at(-1).position?.start.offset;
+        if (!url.includes(' ') || !imagePath(url, '/') || start == null || !source.startsWith(match, start + info.index)) return false;
+        return { type: 'image', alt, url };
+      },
+    ]);
+  };
+}
+
+const InsideLink = createContext(false);
+
+function MarkdownImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
+  const cwd = useContext(FileBase);
+  const linked = useContext(InsideLink);
+  const [failed, setFailed] = useState(false);
+  const external = /^(?:https?:)?\/\//i.test(src);
+  const path = external ? null : imagePath(src, cwd);
+  const url = path ? rawUrlFor(path) : external ? src : null;
+  const label = alt || (path && baseName(path));
+  if (!url || failed) {
+    return <span className="break-anywhere text-sm text-muted-foreground">Изображение недоступно{label && ` — ${label}`}</span>;
+  }
+  const image = (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={url} alt={alt} title={title} loading="lazy" onError={() => setFailed(true)}
+      className="block h-auto max-h-[60dvh] max-w-full rounded-lg object-contain" />
+  );
+  if (!path || linked) return image;
+  return (
+    <button type="button" aria-label={`Открыть изображение — ${label}`}
+      className="my-2 block min-h-10 min-w-10 max-w-full cursor-zoom-in rounded-lg focus-visible:ring-2"
+      onClick={() => ui.openFile({ path })}>
+      {image}
+    </button>
+  );
+}
+
 const components: Components = {
   pre({ children }) {
     const code = nodeText(children);
@@ -215,7 +261,11 @@ const components: Components = {
     );
   },
   a({ href, children }) {
-    return <LinkOrFile href={href}>{children}</LinkOrFile>;
+    return <LinkOrFile href={href}><InsideLink.Provider value>{children}</InsideLink.Provider></LinkOrFile>;
+  },
+  img({ src, alt, title }) {
+    const url = typeof src === 'string' ? src : '';
+    return <MarkdownImage key={url} src={url} alt={alt ?? ''} title={title} />;
   },
   code({ className, children }) {
     const text = typeof children === 'string' ? children : null;
@@ -232,7 +282,7 @@ export const Markdown = memo(function Markdown({ text, className, taskPrompts = 
   const renderedText = writingBlocks(text);
   return (
     <div className={cn('md min-w-0 text-[15px] md:text-sm', className)}>
-      <ReactMarkdown urlTransform={linkUrl} remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={taskPrompts ? { ...components, pre({ node, children }) {
+      <ReactMarkdown urlTransform={linkUrl} remarkPlugins={[remarkGfm, remarkImageSpaces]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={taskPrompts ? { ...components, pre({ node, children }) {
         const child = node?.children[0];
         if (child?.type === 'element' && child.properties.className instanceof Array && child.properties.className.includes('language-mcc-task')) {
           const start = node?.position?.start.offset;

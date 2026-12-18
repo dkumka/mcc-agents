@@ -89,6 +89,10 @@ export function resolvePath(raw: string, cwd: string, home?: string): string | n
   } else if (!p.startsWith('/')) {
     p = `${cwd.replace(/\/+$/, '')}/${p.replace(/^\.\//, '')}`;
   }
+  return normalizePath(p);
+}
+
+function normalizePath(p: string): string {
   // normalise ./ and ../
   const out: string[] = [];
   for (const seg of p.split('/')) {
@@ -97,6 +101,25 @@ export function resolvePath(raw: string, cwd: string, home?: string): string | n
     else out.push(seg);
   }
   return '/' + out.join('/');
+}
+
+/** Markdown image destinations are URL-encoded by remark. Decode once, before rawUrl encodes the query. */
+export function imagePath(src: string, cwd: string | null): string | null {
+  const local = src.replace(/^file:\/\/(?:localhost)?(?=\/)/i, '');
+  let path: string;
+  try {
+    path = decodeURIComponent(local.split(/[?#]/, 1)[0]);
+  } catch {
+    return null;
+  }
+  if (!browserImage(path) || /^(?:[a-z][a-z0-9+.-]*:|\/\/)|[\\\x00-\x1f]/i.test(path)) return null;
+  if (path.startsWith('/')) return normalizePath(path);
+  if (!cwd) return null;
+  if (path.startsWith('~/')) {
+    const home = cwd.match(/^\/(?:home|Users)\/[^/]+/)?.[0];
+    return home ? normalizePath(home + path.slice(1)) : null;
+  }
+  return normalizePath(cwd + '/' + path);
 }
 
 const DOMAIN = /^(www\.|[a-z0-9-]+\.)+(com|net|org|io|dev|app|ai|co|me|sh|ru|su|video|xyz|info|cloud|site|online|tech|pro|us|uk|de|eu)$/i;
